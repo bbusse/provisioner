@@ -15,6 +15,7 @@ import (
 	"github.com/bbusse/provisioner/internal/ca"
 	"github.com/bbusse/provisioner/internal/ca/catest"
 	"github.com/bbusse/provisioner/internal/cms"
+	"github.com/bbusse/provisioner/internal/devicefile"
 	"github.com/bbusse/provisioner/internal/pki"
 	"github.com/bbusse/provisioner/internal/settings"
 	"github.com/bbusse/provisioner/internal/store"
@@ -233,6 +234,39 @@ func TestClusterWithALocalParentLivesNoLongerThanIt(t *testing.T) {
 	}
 }
 
+func TestIPv6ClusterBehindAProxy(t *testing.T) {
+	e := setup(t)
+	e.signer()
+	e.must(e.j.Cluster(ClusterOptions{Name: "example"}))
+	e.must(e.j.Cluster(ClusterOptions{Name: "v6", PodCIDR: "fd00:0:0:100::/56", ServiceCIDR: "fd00:0:0:2::/112",
+		Proxy: "http://proxy.example.org:3128", NoProxy: []string{"fd00:0:0:1::/64", ".example.org"}}))
+	e.device("c1")
+	e.device("c2")
+	e.must(e.j.K8s("c1", "v6", "client"))
+	e.must(e.j.K8s("c2", "example", "client"))
+	c1, err := devicefile.Parse([]byte(e.opens("c1", "c1")))
+	e.must(err)
+	conf := strings.Join(c1.K8s.Conf, "\n") + "\n"
+	for _, want := range []string{"K8S_POD_CIDR=fd00:0:0:100::/56", "K8S_SERVICE_CIDR=fd00:0:0:2::/112",
+		"K8S_PROXY=http://proxy.example.org:3128", "K8S_NO_PROXY=fd00:0:0:1::/64,.example.org"} {
+		if !strings.Contains(conf, want+"\n") {
+			t.Errorf("no %s in\n%s", want, conf)
+		}
+	}
+	c2, err := devicefile.Parse([]byte(e.opens("c2", "c2")))
+	e.must(err)
+	conf = strings.Join(c2.K8s.Conf, "\n")
+	if !strings.Contains(conf, "K8S_POD_CIDR=10.244.0.0/16\nK8S_SERVICE_CIDR=10.96.0.0/12\n") || strings.Contains(conf, "PROXY") {
+		t.Errorf("default cluster\n%s", conf)
+	}
+	for _, o := range []ClusterOptions{{Name: "b", ServiceCIDR: "fd00:0:0:2::/64"}, {Name: "b", Proxy: "socks5://proxy.example.org:1080"},
+		{Name: "b", Proxy: "http://proxy.example.org:3128 reboot"}, {Name: "b", NoProxy: []string{"example.org;reboot"}}} {
+		if err := e.j.Cluster(o); err == nil {
+			t.Errorf("%+v", o)
+		}
+	}
+}
+
 func TestMastersAndClients(t *testing.T) {
 	e := setup(t)
 	e.signer()
@@ -333,6 +367,21 @@ func TestConfig(t *testing.T) {
 	}
 	if len(e.fake.Requests) != requests {
 		t.Error("bad options reached the CA")
+	}
+
+	e.j.S.RootHash = filepath.Join(t.TempDir(), "root.hash")
+	e.must(os.WriteFile(e.j.S.RootHash, []byte("$y$j9T$salt$hash\n"), 0o600))
+	e.must(e.j.Config(ConfigOptions{Name: "rooted", NoWG: true}))
+	if root, _ := e.plain("rooted")["users"].(map[string]any)["root"].(map[string]any); root["password_hash"] != "$y$j9T$salt$hash" {
+		t.Errorf("users.root %v", root)
+	}
+	requests = len(e.fake.Requests)
+	e.must(os.WriteFile(e.j.S.RootHash, []byte("hunter2\n"), 0o600))
+	if err := e.j.Config(ConfigOptions{Name: "plainpw", NoWG: true}); err == nil || !strings.Contains(err.Error(), "root.hash") {
+		t.Errorf("a password, not a hash: %v", err)
+	}
+	if _, err := os.Stat(e.j.Store.PlainPath("plainpw")); err == nil || len(e.fake.Requests) != requests {
+		t.Error("a bad hash file wrote a device or reached the CA")
 	}
 }
 

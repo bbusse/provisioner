@@ -20,6 +20,7 @@ type Settings struct {
 	K8sParentDir string
 	K8sCADays    int
 	CertsDir     string
+	RootHash     string
 	PlainDir     string
 	DevicesDir   string
 	Listen       string
@@ -27,6 +28,15 @@ type Settings struct {
 	TLSKey       string
 	ClientCA     string
 	Admins       []string
+	VMSource     string
+	GitHubToken  string
+	Libvirt      string
+	LibvirtCert  string
+	LibvirtKey   string
+	LibvirtCA    string
+	LibvirtPool  string
+	LibvirtDir   string
+	Tmp          string
 }
 
 func readEnvFile(path string, env Env) error {
@@ -128,6 +138,7 @@ func Load() (*Settings, error) {
 		return nil, err
 	}
 	data := env.Get("PROVISIONER_DATA", ".")
+	certs := env.Get("CFG_PROVISION_CERTS", filepath.Join(data, "certs"))
 	return &Settings{
 		CA:           env.Get("PROVISIONER_CA", ""),
 		Env:          env,
@@ -139,7 +150,8 @@ func Load() (*Settings, error) {
 		K8sParentCA:  env.Get("K8S_PARENT_CA", "e2m-0"),
 		K8sParentDir: env.Get("K8S_PARENT_DIR", ""),
 		K8sCADays:    env.Number("K8S_CA_DAYS", 3650),
-		CertsDir:     env.Get("CFG_PROVISION_CERTS", filepath.Join(data, "certs")),
+		CertsDir:     certs,
+		RootHash:     env.Get("ROOT_PASSWORD_HASH_FILE", filepath.Join(certs, "root.hash")),
 		PlainDir:     env.Get("CFG_PROVISION_PLAIN", filepath.Join(data, "plain")),
 		DevicesDir:   env.Get("CFG_PROVISION_DEVICES", filepath.Join(data, "devices")),
 		Listen:       env.Get("PROVISIONER_LISTEN", ":8444"),
@@ -147,5 +159,14 @@ func Load() (*Settings, error) {
 		TLSKey:       env.Get("PROVISIONER_TLS_KEY", ""),
 		ClientCA:     env.Get("PROVISIONER_CLIENT_CA", ""),
 		Admins:       env.List("PROVISIONER_ADMINS"),
+		VMSource:     env.Get("PROVISIONER_VM_SOURCE", "https://github.com/bbusse/gentoo-build/actions"),
+		GitHubToken:  env.Get("PROVISIONER_GITHUB_TOKEN_FILE", "/config/github.token"),
+		Libvirt:      env.Get("PROVISIONER_LIBVIRT", "sohae.e2m:16514"),
+		LibvirtCert:  env.Get("PROVISIONER_LIBVIRT_CERT", "/config/libvirt.pem"),
+		LibvirtKey:   env.Get("PROVISIONER_LIBVIRT_KEY", "/config/libvirt.key"),
+		LibvirtCA:    env.Get("PROVISIONER_LIBVIRT_CA", "/config/ca.pem"),
+		LibvirtPool:  env.Get("PROVISIONER_LIBVIRT_POOL", "default"),
+		LibvirtDir:   filepath.Join(data, "libvirt"),
+		Tmp:          env.Get("PROVISIONER_TMP", os.TempDir()),
 	}, nil
 }

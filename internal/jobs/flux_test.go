@@ -109,9 +109,9 @@ func TestFluxGivesTheMastersADeployKey(t *testing.T) {
 	}
 }
 
-func TestDropFluxKeepsWhatFollows(t *testing.T) {
+func TestDropTablesKeepsWhatFollows(t *testing.T) {
 	text := "[k8s]\ncluster = \"x\"\n\n[k8s.flux]\nidentity = \"\"\"\nKEY\n\"\"\"\nknown_hosts = \"\"\"\n[git.example.org]:2222 ssh-ed25519 AAAA\n\"\"\"\n\n[wg]\nprivate_key = \"k\"\n"
-	if got, want := dropFlux(text), "[k8s]\ncluster = \"x\"\n\n[wg]\nprivate_key = \"k\"\n"; got != want {
+	if got, want := dropTables(text, reK8sFlux), "[k8s]\ncluster = \"x\"\n\n[wg]\nprivate_key = \"k\"\n"; got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
 }

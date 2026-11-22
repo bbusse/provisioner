@@ -14,8 +14,8 @@ import (
 	"github.com/bbusse/provisioner/internal/devicefile"
 )
 
-// Export writes DEVICE's k8s.conf and, for a master, k8s-pki/ and k8s-flux/
-// as a gzipped tar of /etc/provision, as fetch installs them. It is for nodes that do
+// Export writes DEVICE's k8s.conf and, for a master, k8s-pki/, k8s-flux/
+// and k8s-secrets/ as a gzipped tar of /etc/provision, as fetch installs them. It is for nodes that do
 // not fetch, like a FreeBSD master, and never runs through the API
 func (j *Jobs) Export(device string, w io.Writer) error {
 	if err := checkDevice(device); err != nil {
@@ -73,6 +73,22 @@ func (j *Jobs) Export(device string, w io.Writer) error {
 			}
 		}
 	}
+	dirs := map[string]bool{}
+	for _, s := range c.K8s.Secrets {
+		for _, d := range []string{"k8s-secrets/", "k8s-secrets/" + s.Namespace + "/", "k8s-secrets/" + s.Namespace + "/" + s.Name + "/"} {
+			if !dirs[d] {
+				dirs[d] = true
+				if err := add(d, 0o700, ""); err != nil {
+					return err
+				}
+			}
+		}
+		for _, f := range s.Data {
+			if err := add("k8s-secrets/"+s.Namespace+"/"+s.Name+"/"+f.Name, 0o600, f.Value); err != nil {
+				return err
+			}
+		}
+	}
 	if err := tw.Close(); err != nil {
 		return err
 	}
@@ -80,13 +96,13 @@ func (j *Jobs) Export(device string, w io.Writer) error {
 }
 
 // Deploy installs what Export writes on HOST over ssh, as root there, and
-// replaces the k8s-pki/ and k8s-flux/ a master had before
+// replaces the k8s-pki/, k8s-flux/ and k8s-secrets/ a master had before
 func (j *Jobs) Deploy(device, host string) error {
 	var buf bytes.Buffer
 	if err := j.Export(device, &buf); err != nil {
 		return err
 	}
-	cmd := exec.Command("ssh", host, "rm -rf /etc/provision/k8s-pki /etc/provision/k8s-flux && mkdir -p /etc/provision && tar -xpzf - -C /etc/provision")
+	cmd := exec.Command("ssh", host, "rm -rf /etc/provision/k8s-pki /etc/provision/k8s-flux /etc/provision/k8s-secrets && mkdir -p /etc/provision && tar -xpzf - -C /etc/provision")
 	cmd.Stdin = &buf
 	cmd.Stdout = os.Stderr
 	cmd.Stderr = os.Stderr

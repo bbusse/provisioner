@@ -76,7 +76,7 @@ func TestDeployPipesTheExportToSSH(t *testing.T) {
 
 	e.must(e.j.Deploy("m1", "root@bsd-cp"))
 	args, _ := os.ReadFile(got + ".args")
-	if !strings.HasPrefix(string(args), "root@bsd-cp rm -rf /etc/provision/k8s-pki /etc/provision/k8s-flux && ") {
+	if !strings.HasPrefix(string(args), "root@bsd-cp rm -rf /etc/provision/k8s-pki /etc/provision/k8s-flux /etc/provision/k8s-secrets && ") {
 		t.Errorf("ssh %s", args)
 	}
 	data, _ := os.ReadFile(got)

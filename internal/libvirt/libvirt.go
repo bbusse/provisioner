@@ -1,0 +1,144 @@
+package libvirt
+
+import (
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"path/filepath"
+	"time"
+
+	golibvirt "github.com/digitalocean/go-libvirt"
+	"github.com/digitalocean/go-libvirt/socket"
+	"github.com/digitalocean/go-libvirt/socket/dialers"
+)
+
+const timeout = 15 * time.Second
+
+type Client struct {
+	l    *golibvirt.Libvirt
+	pool golibvirt.StoragePool
+	name string
+}
+
+type dialer struct {
+	addr string
+	cfg  *tls.Config
+}
+
+// Dial connects and reads the byte libvirtd sends after the handshake, 1 if
+// it accepted the client certificate
+func (d dialer) Dial() (net.Conn, error) {
+	conn, err := tls.DialWithDialer(&net.Dialer{Timeout: timeout}, "tcp", d.addr, d.cfg)
+	if err != nil {
+		return nil, err
+	}
+	b := make([]byte, 1)
+	conn.SetReadDeadline(time.Now().Add(timeout))
+	if _, err := io.ReadFull(conn, b); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	if b[0] != 1 {
+		conn.Close()
+		return nil, errors.New("libvirtd refused the client certificate")
+	}
+	conn.SetReadDeadline(time.Time{})
+	return conn, nil
+}
+
+// URI is the libvirt connection for a domain type, kvm domains run on qemu
+func URI(domainType string) string {
+	if domainType == "kvm" {
+		domainType = "qemu"
+	}
+	return domainType + ":///system"
+}
+
+// Open connects to libvirtd, to its TLS port at addr or to its local socket
+// when addr is a path, with the driver of uri and to its storage pool
+func Open(addr, uri, pool string, cfg *tls.Config) (*Client, error) {
+	var d socket.Dialer = dialer{addr, cfg}
+	if filepath.IsAbs(addr) {
+		d = dialers.NewLocal(dialers.WithSocket(addr))
+	}
+	l := golibvirt.NewWithDialer(d)
+	if err := l.ConnectToURI(golibvirt.ConnectURI(uri)); err != nil {
+		return nil, fmt.Errorf("libvirt %s: %w", addr, err)
+	}
+	p, err := l.StoragePoolLookupByName(pool)
+	if err != nil {
+		l.Disconnect()
+		return nil, fmt.Errorf("libvirt %s: storage pool %s: %w", addr, pool, err)
+	}
+	return &Client{l: l, pool: p, name: addr}, nil
+}
+
+func (c *Client) String() string { return c.name }
+
+func (c *Client) Close() error { return c.l.Disconnect() }
+
+func is(err error, code golibvirt.ErrorNumber) bool {
+	var e golibvirt.Error
+	return errors.As(err, &e) && e.Code == uint32(code)
+}
+
+// Exists tells whether a domain or a volume of the pool is called name
+func (c *Client) Exists(domain, volume string) (bool, error) {
+	if _, err := c.l.DomainLookupByName(domain); err == nil {
+		return true, nil
+	} else if !is(err, golibvirt.ErrNoDomain) {
+		return false, err
+	}
+	if _, err := c.l.StorageVolLookupByName(c.pool, volume); err == nil {
+		return true, nil
+	} else if !is(err, golibvirt.ErrNoStorageVol) {
+		return false, err
+	}
+	return false, nil
+}
+
+// Upload creates the raw volume name of size bytes from r and returns its
+// path on the host
+func (c *Client) Upload(name string, r io.Reader, size int64) (string, error) {
+	xml := fmt.Sprintf("<volume><name>%s</name><capacity unit='bytes'>%d</capacity><target><format type='raw'/></target></volume>", name, size)
+	vol, err := c.l.StorageVolCreateXML(c.pool, xml, 0)
+	if err != nil {
+		return "", err
+	}
+	if err := c.l.StorageVolUpload(vol, r, 0, uint64(size), 0); err != nil {
+		return "", err
+	}
+	return c.l.StorageVolGetPath(vol)
+}
+
+// DeleteVolume removes the volume name, if there is one
+func (c *Client) DeleteVolume(name string) error {
+	vol, err := c.l.StorageVolLookupByName(c.pool, name)
+	if is(err, golibvirt.ErrNoStorageVol) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return c.l.StorageVolDelete(vol, 0)
+}
+
+// Define defines a persistent domain
+func (c *Client) Define(xml string) error {
+	_, err := c.l.DomainDefineXML(xml)
+	return err
+}
+
+// Start starts domain and has it start with the host
+func (c *Client) Start(domain string) error {
+	dom, err := c.l.DomainLookupByName(domain)
+	if err != nil {
+		return err
+	}
+	if err := c.l.DomainSetAutostart(dom, 1); err != nil {
+		return err
+	}
+	return c.l.DomainCreate(dom)
+}

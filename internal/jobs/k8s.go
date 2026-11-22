@@ -10,16 +10,19 @@ import (
 	"time"
 
 	"github.com/bbusse/provisioner/internal/ca"
+	"github.com/bbusse/provisioner/internal/devicefile"
 	"github.com/bbusse/provisioner/internal/pki"
 	"github.com/bbusse/provisioner/internal/store"
 )
 
 type ClusterOptions struct {
-	Name        string `json:"-"`
-	Endpoint    string `json:"endpoint,omitempty"`
-	Method      string `json:"method,omitempty"`
-	PodCIDR     string `json:"pod_cidr,omitempty"`
-	ServiceCIDR string `json:"service_cidr,omitempty"`
+	Name        string   `json:"-"`
+	Endpoint    string   `json:"endpoint,omitempty"`
+	Method      string   `json:"method,omitempty"`
+	PodCIDR     string   `json:"pod_cidr,omitempty"`
+	ServiceCIDR string   `json:"service_cidr,omitempty"`
+	Proxy       string   `json:"proxy,omitempty"`
+	NoProxy     []string `json:"no_proxy,omitempty"`
 }
 
 var (
@@ -55,7 +58,10 @@ func (o *ClusterOptions) defaults() error {
 			return fmt.Errorf("not a CIDR: %s", c)
 		}
 	}
-	return nil
+	if err := devicefile.CheckServiceCIDR(o.ServiceCIDR); err != nil {
+		return err
+	}
+	return devicefile.CheckProxy(o.Proxy, o.NoProxy)
 }
 
 func (j *Jobs) selfCA(base, cn string) error {
@@ -221,6 +227,12 @@ func (j *Jobs) Cluster(o ClusterOptions) error {
 	}
 	text := fmt.Sprintf("[k8s]\ncluster = \"%s\"\nendpoint = \"%s\"\nendpoint_method = \"%s\"\ntoken = \"%s\"\nca_cert_hash = \"%s\"\npod_cidr = \"%s\"\nservice_cidr = \"%s\"\n",
 		o.Name, o.Endpoint, o.Method, token, pki.CACertHash(ca), o.PodCIDR, o.ServiceCIDR)
+	if o.Proxy != "" {
+		text += "proxy = " + tomlString(o.Proxy) + "\n"
+	}
+	if len(o.NoProxy) > 0 {
+		text += "no_proxy = " + tomlList(o.NoProxy) + "\n"
+	}
 	if err := store.WriteFile(filepath.Join(work, "k8s.toml"), []byte(text), 0o600); err != nil {
 		return err
 	}
@@ -334,6 +346,11 @@ func (j *Jobs) k8sJoin(device, cluster, role string, signer *store.Signer) error
 			return err
 		}
 		b.WriteString(flux)
+		secrets, err := secretsSection(j.S.CertsDir, cluster)
+		if err != nil {
+			return err
+		}
+		b.WriteString(secrets)
 	}
 	out, err := addRole(b.String(), "k8s-"+role)
 	if err != nil {

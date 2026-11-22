@@ -18,11 +18,13 @@ import (
 )
 
 type Jobs struct {
-	S       *settings.Settings
-	Store   *store.Store
-	Log     func(format string, args ...any)
-	Backend func() (ca.Backend, error)
-	backend ca.Backend
+	S          *settings.Settings
+	Store      *store.Store
+	Log        func(format string, args ...any)
+	Backend    func() (ca.Backend, error)
+	Hypervisor func(uri string) (Hypervisor, error)
+	Images     func() (Images, error)
+	backend    ca.Backend
 }
 
 func New(s *settings.Settings, log func(string, ...any)) *Jobs {
@@ -34,6 +36,8 @@ func New(s *settings.Settings, log func(string, ...any)) *Jobs {
 	j.Backend = func() (ca.Backend, error) {
 		return ca.Open(s.CA, s.Env)
 	}
+	j.Hypervisor = j.openHypervisor
+	j.Images = j.openImages
 	return j
 }
 

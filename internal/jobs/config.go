@@ -1,11 +1,14 @@
 package jobs
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"regexp"
 	"strings"
 
+	"github.com/bbusse/provisioner/internal/devicefile"
 	"github.com/bbusse/provisioner/internal/store"
 )
 
@@ -69,6 +72,10 @@ func (j *Jobs) Config(o ConfigOptions) error {
 			return fmt.Errorf("no cluster %s in %s/k8s-%s, run cluster %s", cluster, j.S.CertsDir, cluster, cluster)
 		}
 	}
+	rootHash, err := j.rootHash()
+	if err != nil {
+		return err
+	}
 
 	if err := j.deviceCert(name); err != nil {
 		return err
@@ -91,6 +98,9 @@ func (j *Jobs) Config(o ConfigOptions) error {
 			fmt.Fprintf(&b, "    %s,\n", tomlString(key))
 		}
 		b.WriteString("]\n")
+	}
+	if rootHash != "" {
+		fmt.Fprintf(&b, "\n[users.root]\npassword_hash = %s\n", tomlString(rootHash))
 	}
 	if err := store.PrivateDir(j.Store.Plain); err != nil {
 		return err
@@ -118,4 +128,21 @@ func (j *Jobs) Config(o ConfigOptions) error {
 	}
 	j.deviceDone(name)
 	return nil
+}
+
+// rootHash is root's password hash for every new device, from a local file
+// next to the certificates, none without it
+func (j *Jobs) rootHash() (string, error) {
+	data, err := os.ReadFile(j.S.RootHash)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	hash := strings.TrimSpace(string(data))
+	if _, err := devicefile.Parse([]byte("[users.root]\npassword_hash = " + tomlString(hash))); err != nil {
+		return "", fmt.Errorf("%s: %v", j.S.RootHash, err)
+	}
+	return hash, nil
 }

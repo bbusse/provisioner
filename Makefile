@@ -1,9 +1,10 @@
 GO ?= go
 OUT ?= build
 PODMAN ?= podman
+QUADLET_DIR ?= $(HOME)/.config/containers/systemd
 LDFLAGS := -s -w
 
-.PHONY: build linux mips test vet image
+.PHONY: build linux mips test vet image install
 
 build:
 	$(GO) build -trimpath -ldflags='$(LDFLAGS)' -o $(OUT)/provisioner ./cmd/provisioner
@@ -24,3 +25,7 @@ vet:
 
 image:
 	$(PODMAN) build -t localhost/provisioner -f Containerfile .
+
+install: image
+	install -d $(QUADLET_DIR)
+	install -m 0644 provisioner.container $(QUADLET_DIR)/provisioner.container

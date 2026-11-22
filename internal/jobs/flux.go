@@ -68,20 +68,33 @@ func fluxSection(certs, cluster string) (string, error) {
 	return b.String(), nil
 }
 
-var reTableHeader = regexp.MustCompile(`^\[\[?[A-Za-z0-9_.-]+\]\]?[ \t]*$`)
+var reTableHeader = regexp.MustCompile(`^\[\[?[A-Za-z0-9_."/-]+\]\]?[ \t]*$`)
 
-// dropFlux removes a [k8s.flux] table from a device file's text. Its
-// values span lines, known_hosts lines start with [, so only a header
-// outside a multi-line string ends it
-func dropFlux(text string) string {
+// dropTables removes the tables whose header matches drop from a device
+// file's text. Their values span lines, known_hosts lines start with [, so
+// only a header outside a multi-line string ends one
+func dropTables(text string, drop *regexp.Regexp) string {
 	var out []string
-	in, quoted := false, false
+	in, quote := false, ""
 	for _, l := range strings.Split(text, "\n") {
-		if !quoted && reTableHeader.MatchString(l) {
-			in = reK8sFlux.MatchString(l)
+		if quote == "" && reTableHeader.MatchString(l) {
+			in = drop.MatchString(l)
 		}
-		if strings.Count(l, `"""`)%2 == 1 {
-			quoted = !quoted
+		for rest := l; ; {
+			if quote == "" {
+				i, j := strings.Index(rest, `"""`), strings.Index(rest, "'''")
+				if i < 0 || (j >= 0 && j < i) {
+					i = j
+				}
+				if i < 0 {
+					break
+				}
+				quote, rest = rest[i:i+3], rest[i+3:]
+			} else if i := strings.Index(rest, quote); i >= 0 {
+				quote, rest = "", rest[i+3:]
+			} else {
+				break
+			}
 		}
 		if !in {
 			out = append(out, l)
@@ -112,16 +125,9 @@ func (j *Jobs) Flux(cluster, repo string) error {
 	dir := fluxDir(j.S.CertsDir, cluster)
 	keep := store.Exists(filepath.Join(dir, "identity"))
 
-	var masters []string
-	plains, _ := filepath.Glob(filepath.Join(j.Store.Plain, "*.toml"))
-	for _, f := range plains {
-		text, err := os.ReadFile(f)
-		if err != nil {
-			return err
-		}
-		if isK8sMaster(string(text), cluster) {
-			masters = append(masters, strings.TrimSuffix(filepath.Base(f), ".toml"))
-		}
+	masters, err := j.plainMasters(cluster)
+	if err != nil {
+		return err
 	}
 	signer, err := j.Store.Signer()
 	if err != nil {
@@ -174,25 +180,49 @@ func (j *Jobs) Flux(cluster, repo string) error {
 	if err != nil {
 		return err
 	}
+	if err := j.replaceInMasters(masters, signer, reK8sFlux, section, "the deploy key"); err != nil {
+		return err
+	}
+	if len(masters) == 0 {
+		j.Log("cluster %s has no master in %s yet, k8s DEVICE %s master adds the key", cluster, j.Store.Plain, cluster)
+	}
+	j.Log("add this read-only deploy key to %s:\n  %s", repo, strings.TrimSpace(string(authorized)))
+	return nil
+}
+
+// plainMasters are the devices in plain/ that are masters of cluster
+func (j *Jobs) plainMasters(cluster string) ([]string, error) {
+	var masters []string
+	plains, _ := filepath.Glob(filepath.Join(j.Store.Plain, "*.toml"))
+	for _, f := range plains {
+		text, err := os.ReadFile(f)
+		if err != nil {
+			return nil, err
+		}
+		if isK8sMaster(string(text), cluster) {
+			masters = append(masters, strings.TrimSuffix(filepath.Base(f), ".toml"))
+		}
+	}
+	return masters, nil
+}
+
+// replaceInMasters puts section in place of the tables matching drop in
+// each master's plain file and seals it again
+func (j *Jobs) replaceInMasters(masters []string, signer *store.Signer, drop *regexp.Regexp, section, what string) error {
 	for _, device := range masters {
 		path := j.Store.PlainPath(device)
 		text, err := os.ReadFile(path)
 		if err != nil {
 			return err
 		}
-		out := dropFlux(string(text)) + section
-		if err := j.writeChecked(device, out); err != nil {
-			return fmt.Errorf("could not add the deploy key to %s: %w", path, err)
+		if err := j.writeChecked(device, dropTables(string(text), drop)+section); err != nil {
+			return fmt.Errorf("could not add %s to %s: %w", what, path, err)
 		}
-		j.Log("%s carries the deploy key", device)
+		j.Log("%s carries %s", device, what)
 		if err := j.Store.Seal(device, signer, j.Log); err != nil {
 			return err
 		}
 	}
-	if len(masters) == 0 {
-		j.Log("cluster %s has no master in %s yet, k8s DEVICE %s master adds the key", cluster, j.Store.Plain, cluster)
-	}
-	j.Log("add this read-only deploy key to %s:\n  %s", repo, strings.TrimSpace(string(authorized)))
 	return nil
 }
 

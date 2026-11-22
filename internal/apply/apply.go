@@ -17,6 +17,12 @@ import (
 	"github.com/bbusse/provisioner/internal/devicefile"
 )
 
+// Tests swap these, they run unprivileged and without a systemd-network group
+var (
+	chown       = os.Chown
+	lookupGroup = user.LookupGroup
+)
+
 type Applier struct {
 	Root   string
 	Stdout io.Writer
@@ -42,7 +48,13 @@ func (a *Applier) path(p string) string {
 }
 
 func (a *Applier) run(name string, args ...string) bool {
+	return a.runInput("", name, args...)
+}
+
+// runInput passes input on stdin, which keeps secrets out of the process list
+func (a *Applier) runInput(input, name string, args ...string) bool {
 	cmd := exec.Command(name, args...)
+	cmd.Stdin = strings.NewReader(input)
 	cmd.Stdout = a.Stdout
 	cmd.Stderr = a.Stderr
 	return cmd.Run() == nil
@@ -95,7 +107,7 @@ func installFile(path string, data []byte, mode os.FileMode, uid, gid int, paren
 		os.Remove(tmp)
 		return err
 	}
-	if err := os.Chown(tmp, uid, gid); err != nil {
+	if err := chown(tmp, uid, gid); err != nil {
 		os.Remove(tmp)
 		return err
 	}
@@ -148,8 +160,13 @@ func (a *Applier) Apply(c *devicefile.Config, imageUser string) bool {
 		a.imageUserKeys(userName, c.AuthorizedKeys)
 	}
 	a.users(c.Users)
+	network := c.SystemUnits.Network
 	if c.WGNetdev != nil {
-		a.wireguard(c)
+		network = append([]devicefile.Unit{{Name: "wg0.netdev", Content: string(lines(c.WGNetdev))},
+			{Name: "wg0.network", Content: string(lines(c.WGNetwork))}}, network...)
+	}
+	if len(network) > 0 {
+		a.networkd(network)
 	}
 	if c.K8s != nil {
 		a.k8s(c.K8s)
@@ -391,6 +408,13 @@ func (a *Applier) users(users []devicefile.User) {
 			}
 			a.say("created user %s", name)
 		}
+		if u.PasswordHash != "" {
+			if a.runInput(name+":"+u.PasswordHash+"\n", "chpasswd", "-e") {
+				a.say("set the password of %s", name)
+			} else {
+				a.fail("could not set the password of %s", name)
+			}
+		}
 		account, err := user.Lookup(name)
 		if err != nil {
 			a.fail("no user %s: %v", name, err)
@@ -487,23 +511,21 @@ func (a *Applier) users(users []devicefile.User) {
 	}
 }
 
-func (a *Applier) wireguard(c *devicefile.Config) {
+func (a *Applier) networkd(files []devicefile.Unit) {
 	gid := 0
-	if g, err := user.LookupGroup("systemd-network"); err == nil {
+	if g, err := lookupGroup("systemd-network"); err == nil {
 		gid, _ = strconv.Atoi(g.Gid)
 	}
-	for _, f := range []struct {
-		name  string
-		lines []string
-	}{{"wg0.netdev", c.WGNetdev}, {"wg0.network", c.WGNetwork}} {
-		if err := installFile(a.path("/etc/systemd/network/"+f.name), lines(f.lines), 0o640, 0, gid, false); err != nil {
-			a.fail("could not install %s: %v", f.name, err)
+	for _, f := range files {
+		if err := installFile(a.path("/etc/systemd/network/"+f.Name), []byte(f.Content), 0o640, 0, gid, true); err != nil {
+			a.fail("could not install %s: %v", f.Name, err)
+		} else {
+			a.say("systemd-networkd %s", f.Name)
 		}
 	}
 	if !a.quiet("networkctl", "reload") {
 		a.quiet("systemctl", "reload", "systemd-networkd")
 	}
-	a.say("installed WireGuard config")
 }
 
 func (a *Applier) k8s(k *devicefile.K8s) {
@@ -529,6 +551,19 @@ func (a *Applier) k8s(k *devicefile.K8s) {
 		for _, f := range k.Flux {
 			if err := installFile(filepath.Join(flux, f.Name), []byte(f.PEM+"\n"), 0o600, 0, 0, false); err != nil {
 				a.fail("could not install %s: %v", f.Name, err)
+			}
+		}
+	}
+	secrets := a.path("/etc/provision/k8s-secrets")
+	os.RemoveAll(secrets)
+	for _, s := range k.Secrets {
+		dir := filepath.Join(secrets, s.Namespace, s.Name)
+		for _, d := range []string{secrets, filepath.Dir(dir), dir} {
+			os.Mkdir(d, 0o700)
+		}
+		for _, f := range s.Data {
+			if err := installFile(filepath.Join(dir, f.Name), []byte(f.Value), 0o600, 0, 0, false); err != nil {
+				a.fail("could not install the Secret %s/%s: %v", s.Namespace, s.Name, err)
 			}
 		}
 	}

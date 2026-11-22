@@ -239,6 +239,11 @@ enable = false
 	strings.Replace(k8sClient, "token = \"abcdef.0123456789abcdef\"\n", "", 1),
 	k8sMaster("", "sa_pub"),
 	strings.Replace(k8sMaster("", ""), "MIIBszCCAVmgAwIBAgIU", "rm -rf /", 1),
+	k8sClient + "pod_cidr = \"fd00:0:0:100::/56\"\nservice_cidr = \"fd00:0:0:2::/112\"\nproxy = \"http://proxy.example.org:3128\"\nno_proxy = [\"fd00:0:0:1::/64\", \".example.org\"]\n",
+	k8sClient + "proxy = \"socks5://proxy.example.org:1080\"\n",
+	k8sClient + "proxy = \"http://proxy.example.org:3128/$(reboot)\"\n",
+	k8sClient + "no_proxy = [\"example.org;reboot\"]\n",
+	k8sClient + "no_proxy = \".example.org\"\n",
 }
 
 func tree(t *testing.T, dir string) map[string]string {
@@ -317,6 +322,25 @@ func TestParseMatchesFetchProvisionPython(t *testing.T) {
 	}
 }
 
+func TestUserPasswordHash(t *testing.T) {
+	for _, hash := range []string{"$y$j9T$c2FsdA$aGFzaA", "$6$rounds=5000$salt$hash./"} {
+		cfg, err := Parse([]byte("[users.bob]\npassword_hash = '" + hash + "'"))
+		if err != nil || cfg.Users[0].PasswordHash != hash {
+			t.Errorf("%s: %v %v", hash, cfg, err)
+		}
+	}
+	for _, doc := range []string{
+		"[users.bob]\npassword_hash = 'hunter2'",
+		"[users.bob]\npassword_hash = '$6$salt$hash:0:0'",
+		"[users.bob]\npassword_hash = \"$6$salt$hash\\nroot::0\"",
+		"[users.bob]\npassword_hash = 42",
+	} {
+		if _, err := Parse([]byte(doc)); err == nil {
+			t.Errorf("accepted %q", doc)
+		}
+	}
+}
+
 func TestUsersKeepTheirOrder(t *testing.T) {
 	cfg, err := Parse([]byte(corpus[4]))
 	if err != nil {
@@ -368,6 +392,120 @@ func TestK8sFluxIsForMasters(t *testing.T) {
 	} {
 		if _, err := Parse([]byte(bad)); err == nil {
 			t.Errorf("accepted %q", bad)
+		}
+	}
+}
+
+func TestK8sSecretsAreForMasters(t *testing.T) {
+	const yaml = "issuer: https://auth.example.org\nmatch: '\\d+'\n"
+	good := k8sMaster("", "") + "\n[k8s.secrets.\"auth/dex\"]\n\"config.yaml\" = '''\n" + yaml + "'''\n\"ca.crt\" = '''\n" + pem("CERTIFICATE") + "'''\n" +
+		"\n[k8s.secrets.\"ci/runner\"]\nsecret = '''\n0123abcd'''\n"
+	cfg, err := Parse([]byte(good))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := cfg.K8s.Secrets; len(s) != 2 || s[0].Namespace != "auth" || s[0].Name != "dex" || s[0].Data[0] != (SecretKey{"config.yaml", yaml}) ||
+		s[0].Data[1].Name != "ca.crt" || s[1].Data[0] != (SecretKey{"secret", "0123abcd"}) {
+		t.Errorf("secrets %+v", s)
+	}
+	out := t.TempDir()
+	if err := cfg.WriteOut(out); err != nil {
+		t.Fatal(err)
+	}
+	if files := tree(t, out); files["k8s-secrets/auth/dex/config.yaml"] != yaml || files["k8s-secrets/ci/runner/secret"] != "0123abcd" {
+		t.Errorf("wrote %v", files)
+	}
+	if cfg, err := Parse([]byte(k8sMaster("", ""))); err != nil || cfg.K8s.Secrets != nil {
+		t.Errorf("a master without secrets: %v %+v", err, cfg)
+	}
+	for _, bad := range []string{
+		k8sClient + "\n[k8s.secrets.\"ci/runner\"]\nsecret = \"x\"\n",
+		k8sMaster("", "") + "\n[k8s.secrets.\"runner\"]\nsecret = \"x\"\n",
+		k8sMaster("", "") + "\n[k8s.secrets.\"CI/runner\"]\nsecret = \"x\"\n",
+		k8sMaster("", "") + "\n[k8s.secrets.\"ci/run/ner\"]\nsecret = \"x\"\n",
+		k8sMaster("", "") + "\n[k8s.secrets.\"ci/runner\"]\n\"se/cret\" = \"x\"\n",
+		k8sMaster("", "") + "\n[k8s.secrets.\"ci/runner\"]\n\"..\" = \"x\"\n",
+		k8sMaster("", "") + "\n[k8s.secrets.\"ci/runner\"]\nsecret = 1\n",
+		k8sMaster("", "") + "\n[k8s.secrets.\"ci/runner\"]\n",
+		k8sMaster("", "") + "\n[k8s.secrets]\nci = \"x\"\n",
+		k8sMaster("", "") + "\n[k8s.secrets.\"ci/runner\"]\nsecret = \"" + strings.Repeat("x", 1<<20) + "\"\n",
+	} {
+		if _, err := Parse([]byte(bad)); err == nil {
+			t.Errorf("accepted %.200q", bad)
+		}
+	}
+}
+
+func TestSystemdNetworkdFiles(t *testing.T) {
+	const doc = `
+[systemd-system."br0.netdev"]
+content = """
+[NetDev]
+Name=br0
+Kind=bridge
+"""
+
+[systemd-system."10-uplink.network"]
+content = """
+[Match]
+Name=eth0
+
+[Network]
+Bridge=br0
+"""
+
+[systemd-system."br0.network.d/10-dns.conf"]
+content = """
+[Network]
+DNS=192.0.2.53
+"""
+
+[systemd-system."10-uplink.link"]
+content = """
+[Match]
+MACAddress=02:00:00:00:00:01
+
+[Link]
+Name=eth0
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+[systemd-system."backup.service"]
+content = """
+[Service]
+ExecStart=/bin/true
+"""
+`
+	cfg, err := Parse([]byte(doc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := cfg.SystemUnits
+	var names []string
+	for _, f := range u.Network {
+		names = append(names, f.Name)
+	}
+	if strings.Join(names, " ") != "br0.netdev 10-uplink.network br0.network.d/10-dns.conf 10-uplink.link" {
+		t.Errorf("networkd files %v", names)
+	}
+	if len(u.Files) != 1 || u.Files[0].Name != "backup.service" || u.Enable != nil || u.Start != nil {
+		t.Errorf("units %+v", u)
+	}
+	const content = "content = \"\"\"\n[Match]\nName=eth0\n\"\"\"\n"
+	for bad, want := range map[string]string{
+		"[systemd-system.\"br0.netdev\"]\n" + content + "enable = true":              "a networkd file is not enabled or started",
+		"[systemd-system.\"br0.network\"]\n" + content + "start = true":              "a networkd file is not enabled or started",
+		"[systemd-system.\"br0.network.d/10-x.conf\"]\n" + content + "enable = true": "a networkd file is not enabled or started",
+		"[systemd-system.\"br0.netdev.d/../x.conf\"]\n" + content:                    "not a unit name",
+		"[systemd-user.\"br0.netdev\"]\n" + content:                                  "networkd files go in systemd-system",
+		"[users.bob.systemd.\"br0.network\"]\n" + content:                            "networkd files go in systemd-system",
+		"[systemd-system.\"br0.netdev\"]\ncontent = \"Name=br0\"":                    "must be a unit file",
+	} {
+		var e *Error
+		if _, err := Parse([]byte(bad)); !errors.As(err, &e) || e.Kind != "ValueError" || !strings.Contains(e.Msg, want) {
+			t.Errorf("%q: %v", bad, err)
 		}
 	}
 }

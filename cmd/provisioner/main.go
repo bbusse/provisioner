@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"os/user"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -32,10 +33,14 @@ const usage = `usage: provisioner serve
        provisioner device NAME
        provisioner config NAME [-user USER] [-roles ROLE,...] [-timezone ZONE] [-ssh-key KEY]... [-k8s CLUSTER:master|client] [-no-wg]
        provisioner cluster NAME [-endpoint HOST:PORT] [-method mdns|dns] [-pod-cidr CIDR] [-service-cidr CIDR]
+                           [-proxy URL] [-no-proxy HOST,...]
        provisioner flux CLUSTER ssh://USER@HOST[:PORT]/PATH
+       provisioner secret CLUSTER NAMESPACE/NAME KEY=FILE...
+       provisioner secret CLUSTER NAMESPACE/NAME -rm
        provisioner k8s DEVICE CLUSTER master|client
        provisioner k8s export DEVICE
        provisioner k8s deploy DEVICE HOST
+       provisioner vm NAME -image IMAGE
        provisioner seal [NAME...]
        provisioner open NAME
        provisioner devices
@@ -113,8 +118,16 @@ func parse(cmd string, args []string) (call, error) {
 		fs.StringVar(&o.Method, "method", "", "")
 		fs.StringVar(&o.PodCIDR, "pod-cidr", "", "")
 		fs.StringVar(&o.ServiceCIDR, "service-cidr", "", "")
+		fs.StringVar(&o.Proxy, "proxy", "", "")
+		var noProxy string
+		fs.StringVar(&noProxy, "no-proxy", "", "")
 		if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 {
 			return call{}, bad
+		}
+		for _, n := range strings.Split(noProxy, ",") {
+			if n = strings.TrimSpace(n); n != "" {
+				o.NoProxy = append(o.NoProxy, n)
+			}
 		}
 		return call{"POST", "/v1/clusters/" + o.Name, o, func(j *jobs.Jobs) error { return j.Cluster(o) }}, nil
 	case "flux":
@@ -131,6 +144,19 @@ func parse(cmd string, args []string) (call, error) {
 		device, cluster, role := args[0], args[1], args[2]
 		return call{"POST", "/v1/devices/" + device + "/k8s", map[string]string{"cluster": cluster, "role": role},
 			func(j *jobs.Jobs) error { return j.K8s(device, cluster, role) }}, nil
+	case "vm":
+		if len(args) < 1 {
+			return call{}, bad
+		}
+		name := args[0]
+		var image string
+		fs := flag.NewFlagSet("vm", flag.ContinueOnError)
+		fs.StringVar(&image, "image", "", "")
+		if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 || image == "" {
+			return call{}, bad
+		}
+		return call{"POST", "/v1/devices/" + name + "/vm", map[string]string{"image": image},
+			func(j *jobs.Jobs) error { return j.VM(name, image) }}, nil
 	case "seal":
 		names := args
 		return call{"POST", "/v1/seal", map[string]any{"names": names}, func(j *jobs.Jobs) error { return j.Seal(names) }}, nil
@@ -230,6 +256,24 @@ func main() {
 		return
 	}
 
+	// secret reads its keys from files here
+	if args[0] == "secret" {
+		rest := args[1:]
+		remove := len(rest) == 3 && rest[2] == "-rm"
+		if len(rest) < 3 || (!remove && slices.Contains(rest[2:], "-rm")) {
+			fmt.Fprint(os.Stderr, usage)
+			os.Exit(2)
+		}
+		files := rest[2:]
+		if remove {
+			files = nil
+		}
+		if err := localJobs().Secret(rest[0], rest[1], files, remove); err != nil {
+			die("%v", err)
+		}
+		return
+	}
+
 	c, err := parse(args[0], args[1:])
 	if err != nil {
 		fmt.Fprint(os.Stderr, err)
@@ -241,8 +285,12 @@ func main() {
 		}
 		return
 	}
+	client := newClient(url)
+	if args[0] == "vm" {
+		client.HTTP.Timeout = 0
+	}
 	var resp api.Response
-	if err := newClient(url).Do(c.method, c.path, c.body, &resp); err != nil {
+	if err := client.Do(c.method, c.path, c.body, &resp); err != nil {
 		die("%v", err)
 	}
 	for _, line := range resp.Log {

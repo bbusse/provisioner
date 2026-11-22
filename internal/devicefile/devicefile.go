@@ -37,10 +37,13 @@ type Unit struct {
 	Content string
 }
 
+// Units are a scope's unit files. Network holds the systemd-networkd
+// files of [systemd-system], which install to /etc/systemd/network
 type Units struct {
-	Files  []Unit
-	Enable []string
-	Start  []string
+	Files   []Unit
+	Network []Unit
+	Enable  []string
+	Start   []string
 }
 
 type Clone struct {
@@ -52,6 +55,7 @@ type Clone struct {
 type User struct {
 	Name           string
 	Shell          string
+	PasswordHash   string
 	AuthorizedKeys []string
 	Env            []string
 	GitClone       []Clone
@@ -64,12 +68,26 @@ type PKIFile struct {
 }
 
 // K8s is a node's cluster configuration. A master carries the cluster's
-// PKI and, when the cluster syncs with Flux, its deploy key and the Git
-// host's keys
+// PKI, when the cluster syncs with Flux its deploy key and the Git host's
+// keys, and the Secrets the cluster's components need
 type K8s struct {
-	Conf []string
-	PKI  []PKIFile
-	Flux []PKIFile
+	Conf    []string
+	PKI     []PKIFile
+	Flux    []PKIFile
+	Secrets []Secret
+}
+
+// Secret is an Opaque Secret of the cluster, its keys in their order with
+// their bytes as they are
+type Secret struct {
+	Namespace string
+	Name      string
+	Data      []SecretKey
+}
+
+type SecretKey struct {
+	Name  string
+	Value string
 }
 
 type Config struct {
@@ -92,8 +110,9 @@ var (
 	reRole      = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 	reShell     = regexp.MustCompile(`^[A-Za-z0-9_./+-]+$`)
 	reEnvName   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	reCryptHash = regexp.MustCompile(`^\$[0-9a-z]+\$[./0-9A-Za-z$=,]+$`)
 	reCloneURL  = regexp.MustCompile(`^(?:(https|ssh|git)://[^/]+/|[A-Za-z0-9_.-]+@[A-Za-z0-9_.-]+:)`)
-	reUnitName  = regexp.MustCompile(`^([A-Za-z0-9:_\\-][A-Za-z0-9:_.\\-]*(?:@[A-Za-z0-9:_.\\-]*)?\.(?:service|socket|timer|path|target|mount|automount|swap|slice))(\.d/[A-Za-z0-9_-][A-Za-z0-9_.-]*\.conf)?$`)
+	reUnitName  = regexp.MustCompile(`^([A-Za-z0-9:_\\-][A-Za-z0-9:_.\\-]*(?:@[A-Za-z0-9:_.\\-]*)?\.(?:service|socket|timer|path|target|mount|automount|swap|slice|(netdev|network|link)))(\.d/[A-Za-z0-9_-][A-Za-z0-9_.-]*\.conf)?$`)
 	reSection   = regexp.MustCompile(`(?m)^\[[A-Za-z]+\][ \t]*$`)
 	reInstall   = regexp.MustCompile(`(?m)^\[Install\][ \t]*$`)
 	reCluster   = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$`)
@@ -102,6 +121,11 @@ var (
 	reToken     = regexp.MustCompile(`^[a-z0-9]{6}\.[a-z0-9]{16}$`)
 	reCAHash    = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 	rePEMBlock  = regexp.MustCompile(`^\s*-----BEGIN [A-Z0-9 ]+-----\n[A-Za-z0-9+/=\n]+-----END [A-Z0-9 ]+-----\s*$`)
+	reProxy     = regexp.MustCompile(`^https?://([A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?|\[[0-9A-Fa-f:]+\])(:[0-9]{1,5})?/?$`)
+	reNoProxy   = regexp.MustCompile(`^[A-Za-z0-9.:/_-]+$`)
+	reNamespace = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+	reObject    = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$`)
+	reSecretKey = regexp.MustCompile(`^[A-Za-z0-9._-]{1,253}$`)
 	k8sPKIFiles = []PKIFile{
 		{"ca_crt", "ca.crt"}, {"ca_key", "ca.key"},
 		{"front_proxy_ca_crt", "front-proxy-ca.crt"}, {"front_proxy_ca_key", "front-proxy-ca.key"},
@@ -340,6 +364,14 @@ func (p *parser) user(users table, name string) (User, error) {
 			return u, valueError("users.%s.shell must be a shell name or path", name)
 		}
 	}
+	if v, ok := t.values["password_hash"]; ok {
+		if u.PasswordHash, err = value(v, "users."+name+".password_hash"); err != nil {
+			return u, err
+		}
+		if !reCryptHash.MatchString(u.PasswordHash) {
+			return u, valueError("users.%s.password_hash must be a crypt hash like $y$... or $6$..., not a password", name)
+		}
+	}
 	if u.AuthorizedKeys, err = values(optional(t, "authorized_keys", []any{}), "users."+name+".authorized_keys"); err != nil {
 		return u, err
 	}
@@ -430,7 +462,10 @@ func (p *parser) units(parent table, key, what string, canStart bool) (Units, er
 		if m == nil {
 			return out, valueError("%s: not a unit name or <unit>.d/<name>.conf", where)
 		}
-		dropin := m[2] != ""
+		networkd, dropin := m[2] != "", m[3] != ""
+		if networkd && !canStart {
+			return out, valueError("%s: networkd files go in systemd-system", where)
+		}
 		unit, err := p.asTable(section.values[name], join(section.path, name), where)
 		if err != nil {
 			return out, err
@@ -444,7 +479,7 @@ func (p *parser) units(parent table, key, what string, canStart bool) (Units, er
 			return out, valueError("%s.content must be a unit file", where)
 		}
 		installable := reInstall.MatchString(content)
-		on := optional(unit, "enable", installable && !dropin)
+		on := optional(unit, "enable", installable && !dropin && !networkd)
 		if _, ok := unit.values["start"]; ok && !canStart {
 			return out, valueError("%s.start: user units start with the user's systemd", where)
 		}
@@ -460,13 +495,21 @@ func (p *parser) units(parent table, key, what string, canStart bool) (Units, er
 		if !ok {
 			return out, valueError("%s.start must be true or false", where)
 		}
+		if networkd && (enable || start) {
+			return out, valueError("%s: a networkd file is not enabled or started, networkd loads it", where)
+		}
 		if dropin && (enable || start) {
 			return out, valueError("%s: a drop-in is not enabled or started, its unit is", where)
 		}
 		if enable && !installable {
 			return out, valueError("%s.enable needs an [Install] section", where)
 		}
-		out.Files = append(out.Files, Unit{name, strings.Trim(content, "\n") + "\n"})
+		f := Unit{name, strings.Trim(content, "\n") + "\n"}
+		if networkd {
+			out.Network = append(out.Network, f)
+		} else {
+			out.Files = append(out.Files, f)
+		}
 		if enable {
 			out.Enable = append(out.Enable, name)
 		}
@@ -652,6 +695,22 @@ func (p *parser) k8s(root table, c *Config) error {
 			return err
 		}
 	}
+	if err := CheckServiceCIDR(service); err != nil {
+		return err
+	}
+	proxy := ""
+	if v, ok := k8s.values["proxy"]; ok {
+		if proxy, err = value(v, "k8s.proxy"); err != nil {
+			return err
+		}
+	}
+	noProxy, err := values(optional(k8s, "no_proxy", []any{}), "k8s.no_proxy")
+	if err != nil {
+		return err
+	}
+	if err := CheckProxy(proxy, noProxy); err != nil {
+		return err
+	}
 	bootstrap, ok := optional(k8s, "bootstrap", false).(bool)
 	if !ok {
 		return valueError("k8s.bootstrap must be true or false")
@@ -703,6 +762,33 @@ func (p *parser) k8s(root table, c *Config) error {
 		}
 		out.Flux = []PKIFile{{"identity", strings.TrimSpace(identity)}, {"known_hosts", strings.TrimSpace(hosts)}}
 	}
+	secrets, err := p.table(k8s, "secrets", "k8s.secrets")
+	if err != nil {
+		return err
+	}
+	if len(secrets.values) > 0 && !master {
+		return valueError("k8s.secrets is for a k8s-master")
+	}
+	for _, ref := range secrets.keys {
+		what := "k8s.secrets." + ref
+		data, err := p.asTable(secrets.values[ref], join(secrets.path, ref), what)
+		if err != nil {
+			return err
+		}
+		ns, name, _ := strings.Cut(ref, "/")
+		s := Secret{Namespace: ns, Name: name}
+		for _, key := range data.keys {
+			v, ok := data.values[key].(string)
+			if !ok {
+				return valueError("%s.%s must be a string", what, key)
+			}
+			s.Data = append(s.Data, SecretKey{key, v})
+		}
+		if err := CheckSecret(s); err != nil {
+			return err
+		}
+		out.Secrets = append(out.Secrets, s)
+	}
 	role := ""
 	if len(roles) == 1 {
 		role = roles[0][4:]
@@ -723,7 +809,71 @@ func (p *parser) k8s(root table, c *Config) error {
 		"K8S_SERVICE_CIDR=" + service,
 		"K8S_BOOTSTRAP=" + yes,
 	}
+	if proxy != "" {
+		out.Conf = append(out.Conf, "K8S_PROXY="+proxy)
+	}
+	if len(noProxy) > 0 {
+		out.Conf = append(out.Conf, "K8S_NO_PROXY="+strings.Join(noProxy, ","))
+	}
 	c.K8s = out
+	return nil
+}
+
+// CheckServiceCIDR holds an IPv6 service range to the /108 kube-apiserver allows
+func CheckServiceCIDR(cidr string) error {
+	if p, err := netip.ParsePrefix(cidr); err == nil && p.Addr().Is6() && p.Bits() < 108 {
+		return valueError("k8s.service_cidr must be /108 or narrower for IPv6")
+	}
+	return nil
+}
+
+// CheckProxy keeps the proxy settings safe for k8s.conf, which a shell sources
+func CheckProxy(proxy string, noProxy []string) error {
+	if proxy != "" && !reProxy.MatchString(proxy) {
+		return valueError("k8s.proxy must be an http or https URL")
+	}
+	for _, n := range noProxy {
+		if !reNoProxy.MatchString(n) {
+			return valueError("k8s.no_proxy must be hosts, domains or networks")
+		}
+	}
+	return nil
+}
+
+// CheckSecret holds a Secret to what Kubernetes takes and what installs
+// as NAMESPACE/NAME/KEY: a namespace, an object name, keys and at most
+// 1 MiB of data
+func CheckSecret(s Secret) error {
+	if err := CheckSecretName(s.Namespace, s.Name); err != nil {
+		return err
+	}
+	what := "k8s.secrets." + s.Namespace + "/" + s.Name
+	if len(s.Data) == 0 {
+		return valueError("%s has no keys", what)
+	}
+	size, seen := 0, map[string]bool{}
+	for _, k := range s.Data {
+		if !reSecretKey.MatchString(k.Name) || k.Name == "." || k.Name == ".." {
+			return valueError("%s.%s is not a Secret key", what, k.Name)
+		}
+		if seen[k.Name] {
+			return valueError("%s.%s twice", what, k.Name)
+		}
+		seen[k.Name] = true
+		size += len(k.Name) + len(k.Value)
+	}
+	if size > 1<<20 {
+		return valueError("%s is larger than 1 MiB", what)
+	}
+	return nil
+}
+
+// CheckSecretName holds a Secret's namespace and name to a namespace and
+// an object name of Kubernetes
+func CheckSecretName(ns, name string) error {
+	if !reNamespace.MatchString(ns) || !reObject.MatchString(name) {
+		return valueError("k8s.secrets.%s/%s must be NAMESPACE/NAME", ns, name)
+	}
 	return nil
 }
 
@@ -812,6 +962,17 @@ func (c *Config) WriteOut(dir string) error {
 		}
 		for _, f := range c.K8s.Flux {
 			add("k8s-flux/"+f.Name, []string{f.PEM}, true)
+		}
+		for _, s := range c.K8s.Secrets {
+			for _, k := range s.Data {
+				path := filepath.Join(dir, "k8s-secrets", s.Namespace, s.Name, k.Name)
+				steps = append(steps, func() error {
+					if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+						return err
+					}
+					return os.WriteFile(path, []byte(k.Value), 0o600)
+				})
+			}
 		}
 		add("k8s.conf", c.K8s.Conf, true)
 	}
