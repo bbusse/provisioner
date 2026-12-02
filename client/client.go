@@ -1,4 +1,4 @@
-// Package client calls the API of provisioner serve
+// Package client calls the API that provisioner api serves
 package client
 
 import (

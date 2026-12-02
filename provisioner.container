@@ -1,5 +1,5 @@
 [Unit]
-Description=provisioner serve, the provisioning API
+Description=provisioner api, the provisioning API
 Wants=network-online.target
 After=network-online.target
 

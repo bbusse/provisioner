@@ -26,7 +26,7 @@ import (
 	"github.com/bbusse/provisioner/internal/settings"
 )
 
-const usage = `usage: provisioner serve
+const usage = `usage: provisioner api
        provisioner provide [-listen :8443] [-cert FILE] [-key FILE] [-ca FILE] [-dir DIR]
        provisioner fetch USER
        provisioner fetch-profiles
@@ -238,7 +238,8 @@ func main() {
 		os.Exit(2)
 	}
 	switch args[0] {
-	case "serve":
+	// serve is the deprecated and undocumented name of api
+	case "api", "serve":
 		serve()
 		return
 	// router is the deprecated and undocumented name of provide

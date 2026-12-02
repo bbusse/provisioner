@@ -14,4 +14,4 @@ ENV PROVISIONER_DATA=/data \
 VOLUME ["/data", "/config"]
 EXPOSE 8444
 ENTRYPOINT ["/provisioner"]
-CMD ["serve"]
+CMD ["api"]
