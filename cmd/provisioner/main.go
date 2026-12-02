@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bbusse/provisioner/client"
 	"github.com/bbusse/provisioner/internal/api"
 	"github.com/bbusse/provisioner/internal/fetch"
 	"github.com/bbusse/provisioner/internal/jobs"
@@ -285,12 +286,12 @@ func main() {
 		}
 		return
 	}
-	client := newClient(url)
+	remote := newClient(url)
 	if args[0] == "vm" {
-		client.HTTP.Timeout = 0
+		remote.HTTP.Timeout = 0
 	}
 	var resp api.Response
-	if err := client.Do(c.method, c.path, c.body, &resp); err != nil {
+	if err := remote.Do(c.method, c.path, c.body, &resp); err != nil {
 		die("%v", err)
 	}
 	for _, line := range resp.Log {
@@ -342,10 +343,10 @@ func fetchProfiles() int {
 	return f.Run()
 }
 
-func newClient(url string) *api.Client {
-	client, err := api.NewClient(url, os.Getenv("PROVISIONER_CERT"), os.Getenv("PROVISIONER_KEY"), os.Getenv("PROVISIONER_SERVER_CA"))
+func newClient(url string) *client.Client {
+	c, err := client.NewClient(url, os.Getenv("PROVISIONER_CERT"), os.Getenv("PROVISIONER_KEY"), os.Getenv("PROVISIONER_SERVER_CA"))
 	if err != nil {
 		die("%v", err)
 	}
-	return client
+	return c
 }

@@ -10,20 +10,17 @@ import (
 	"log"
 	"net/http"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
+	"github.com/bbusse/provisioner/client"
 	"github.com/bbusse/provisioner/internal/jobs"
 	"github.com/bbusse/provisioner/internal/mtls"
 	"github.com/bbusse/provisioner/internal/settings"
 	"github.com/bbusse/provisioner/internal/store"
 )
 
-type Response struct {
-	Log   []string `json:"log"`
-	Error string   `json:"error,omitempty"`
-}
+type Response = client.Response
 
 type Device = store.Device
 
@@ -187,51 +184,4 @@ func (s *Server) job(run func(*jobs.Jobs, *http.Request, []byte) error) http.Han
 func (s *Server) devices(w http.ResponseWriter, r *http.Request) {
 	st := &store.Store{Certs: s.Settings.CertsDir, Plain: s.Settings.PlainDir, Devices: s.Settings.DevicesDir}
 	reply(w, http.StatusOK, st.List())
-}
-
-type Client struct {
-	URL  string
-	HTTP *http.Client
-}
-
-func NewClient(url, certFile, keyFile, serverCAFile string) (*Client, error) {
-	cfg, err := mtls.ClientConfig(certFile, keyFile, serverCAFile)
-	if err != nil {
-		return nil, err
-	}
-	return &Client{
-		URL:  strings.TrimRight(url, "/"),
-		HTTP: &http.Client{Transport: &http.Transport{TLSClientConfig: cfg}, Timeout: 5 * time.Minute},
-	}, nil
-}
-
-func (c *Client) Do(method, path string, body any, out any) error {
-	var reader io.Reader
-	if body != nil {
-		data, err := json.Marshal(body)
-		if err != nil {
-			return err
-		}
-		reader = bytes.NewReader(data)
-	}
-	req, err := http.NewRequest(method, c.URL+path, reader)
-	if err != nil {
-		return err
-	}
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	resp, err := c.HTTP.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	data, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return err
-	}
-	if err := json.Unmarshal(data, out); err != nil {
-		return fmt.Errorf("%s: %s", resp.Status, strings.TrimSpace(string(data)))
-	}
-	return nil
 }

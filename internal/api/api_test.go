@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bbusse/provisioner/client"
 	"github.com/bbusse/provisioner/internal/ca"
 	"github.com/bbusse/provisioner/internal/ca/catest"
 	"github.com/bbusse/provisioner/internal/jobs"
@@ -61,7 +62,7 @@ func TestAPI(t *testing.T) {
 	ts.StartTLS()
 	defer ts.Close()
 
-	admin, err := NewClient(ts.URL, adminCert, adminKey, caPath)
+	admin, err := client.NewClient(ts.URL, adminCert, adminKey, caPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,16 +106,16 @@ func TestAPI(t *testing.T) {
 		t.Errorf("GET on a job: %v %v", err, raw.Status)
 	}
 
-	dev, _ := NewClient(ts.URL, devCert, devKey, caPath)
+	dev, _ := client.NewClient(ts.URL, devCert, devKey, caPath)
 	resp = Response{}
 	if err := dev.Do("POST", "/v1/signer", nil, &resp); err != nil || resp.Error != "not an admin" {
 		t.Errorf("a device certificate: %v %+v", err, resp)
 	}
-	stranger, _ := NewClient(ts.URL, strangerCert, strangerKey, caPath)
+	stranger, _ := client.NewClient(ts.URL, strangerCert, strangerKey, caPath)
 	if err := stranger.Do("GET", "/v1/devices", nil, &devices); err == nil {
 		t.Error("a certificate from another CA gets through")
 	}
-	anonymous, _ := NewClient(ts.URL, "", "", caPath)
+	anonymous, _ := client.NewClient(ts.URL, "", "", caPath)
 	if err := anonymous.Do("GET", "/healthz", nil, &devices); err == nil {
 		t.Error("no client certificate gets through")
 	}
