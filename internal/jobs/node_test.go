@@ -4,15 +4,20 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/bbusse/provisioner/client"
+	"github.com/bbusse/provisioner/internal/devicefile"
 	"github.com/bbusse/provisioner/internal/settings"
 	"github.com/bbusse/provisioner/internal/store"
 )
 
-var nodeRequest = client.NodeRequest{Cluster: "example", Hypervisor: "host-a", Template: "small", Image: "test-amd64"}
+var nodeRequest = client.NodeRequest{
+	NodeSpec: client.NodeSpec{Cluster: "example", Hypervisor: "host-a", Template: "small", Image: "test-amd64"},
+	Taints:   []string{"example.org/unregistered:NoExecute"},
+}
 
 func nodeSetup(t *testing.T) (*env, *fakeHypervisor, *fakeImages) {
 	e, h, images := vmSetup(t)
@@ -32,14 +37,21 @@ func TestNode(t *testing.T) {
 	if h.addr != "a.example:16514" || h.uri != "bhyve:///system" {
 		t.Errorf("connected to %s %s", h.addr, h.uri)
 	}
-	if text := e.opens("node-0", "node-0"); !strings.Contains(text, `cluster = "example"`) || !strings.Contains(text, "k8s-client") {
-		t.Errorf("the device file of node-0: %s", text)
+	text := e.opens("node-0", "node-0")
+	for _, want := range []string{`cluster = "example"`, "k8s-client", `provider_id = "provisioner://host-a/node-0"`, `taints = ["example.org/unregistered:NoExecute"]`} {
+		if !strings.Contains(text, want) {
+			t.Errorf("no %s in the device file of node-0: %s", want, text)
+		}
+	}
+	cfg, err := devicefile.Parse([]byte(text))
+	if err != nil || !slices.Contains(cfg.K8s.Conf, "K8S_PROVIDER_ID=provisioner://host-a/node-0") || !slices.Contains(cfg.K8s.Conf, "K8S_TAINTS=example.org/unregistered:NoExecute") {
+		t.Errorf("the device file of node-0 does not apply: %v", err)
 	}
 	if h.volumes["node-0.raw"] == "" || h.started != "node-0" {
 		t.Errorf("volumes %v, started %q", h.volumes, h.started)
 	}
 	n, err := e.j.Node("node-0")
-	if err != nil || n.Name != "node-0" || n.NodeRequest != nodeRequest || n.State != client.NodeRunning || n.Created.IsZero() {
+	if err != nil || n.Name != "node-0" || n.NodeSpec != nodeRequest.NodeSpec || n.State != client.NodeRunning || n.Created.IsZero() {
 		t.Fatalf("node-0: %+v %v", n, err)
 	}
 	if nodes, _ := e.j.Nodes("other"); len(nodes) != 0 {
@@ -80,6 +92,7 @@ func TestNodeChecks(t *testing.T) {
 		"hypervisor": func(r *client.NodeRequest) { r.Hypervisor = "host-b" },
 		"template":   func(r *client.NodeRequest) { r.Template = "" },
 		"image":      func(r *client.NodeRequest) { r.Image = "a b" },
+		"taints":     func(r *client.NodeRequest) { r.Taints = []string{"a=b:NoSchedule;reboot"} },
 	} {
 		req := nodeRequest
 		set(&req)

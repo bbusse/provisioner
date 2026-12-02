@@ -136,7 +136,7 @@ func TestAPI(t *testing.T) {
 	if err := admin.DeleteNode("node-1"); !errors.Is(err, client.ErrNotFound) {
 		t.Errorf("deleted node-1: %v", err)
 	}
-	if err := admin.CreateNode("node-1", client.NodeRequest{Cluster: "example", Hypervisor: "host-b", Template: "small", Image: "test"}); err == nil || !strings.Contains(err.Error(), "host-b") {
+	if err := admin.CreateNode("node-1", client.NodeRequest{NodeSpec: client.NodeSpec{Cluster: "example", Hypervisor: "host-b", Template: "small", Image: "test"}}); err == nil || !strings.Contains(err.Error(), "host-b") {
 		t.Errorf("made node-1 on a hypervisor that is not there: %v", err)
 	}
 

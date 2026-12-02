@@ -123,6 +123,8 @@ var (
 	rePEMBlock  = regexp.MustCompile(`^\s*-----BEGIN [A-Z0-9 ]+-----\n[A-Za-z0-9+/=\n]+-----END [A-Z0-9 ]+-----\s*$`)
 	reProxy     = regexp.MustCompile(`^https?://([A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?|\[[0-9A-Fa-f:]+\])(:[0-9]{1,5})?/?$`)
 	reNoProxy   = regexp.MustCompile(`^[A-Za-z0-9.:/_-]+$`)
+	reProvider  = regexp.MustCompile(`^[a-z][a-z0-9+.-]*://[A-Za-z0-9._/-]+$`)
+	reTaint     = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9._/-]*[A-Za-z0-9])?(=[A-Za-z0-9._-]*)?:(NoSchedule|PreferNoSchedule|NoExecute)$`)
 	reNamespace = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 	reObject    = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$`)
 	reSecretKey = regexp.MustCompile(`^[A-Za-z0-9._-]{1,253}$`)
@@ -711,6 +713,22 @@ func (p *parser) k8s(root table, c *Config) error {
 	if err := CheckProxy(proxy, noProxy); err != nil {
 		return err
 	}
+	providerID := ""
+	if v, ok := k8s.values["provider_id"]; ok {
+		if providerID, err = value(v, "k8s.provider_id"); err != nil {
+			return err
+		}
+	}
+	taints, err := values(optional(k8s, "taints", []any{}), "k8s.taints")
+	if err != nil {
+		return err
+	}
+	if err := CheckRegistration(providerID, taints); err != nil {
+		return err
+	}
+	if len(taints) > 0 && master {
+		return valueError("k8s.taints is for a k8s-client, a master has the control plane's")
+	}
 	bootstrap, ok := optional(k8s, "bootstrap", false).(bool)
 	if !ok {
 		return valueError("k8s.bootstrap must be true or false")
@@ -815,6 +833,12 @@ func (p *parser) k8s(root table, c *Config) error {
 	if len(noProxy) > 0 {
 		out.Conf = append(out.Conf, "K8S_NO_PROXY="+strings.Join(noProxy, ","))
 	}
+	if providerID != "" {
+		out.Conf = append(out.Conf, "K8S_PROVIDER_ID="+providerID)
+	}
+	if len(taints) > 0 {
+		out.Conf = append(out.Conf, "K8S_TAINTS="+strings.Join(taints, ","))
+	}
 	c.K8s = out
 	return nil
 }
@@ -835,6 +859,20 @@ func CheckProxy(proxy string, noProxy []string) error {
 	for _, n := range noProxy {
 		if !reNoProxy.MatchString(n) {
 			return valueError("k8s.no_proxy must be hosts, domains or networks")
+		}
+	}
+	return nil
+}
+
+// CheckRegistration keeps what a node registers with, its provider ID and
+// its taints as KEY[=VALUE]:EFFECT, safe for k8s.conf
+func CheckRegistration(providerID string, taints []string) error {
+	if providerID != "" && !reProvider.MatchString(providerID) {
+		return valueError("k8s.provider_id must be PROVIDER://ID")
+	}
+	for _, t := range taints {
+		if !reTaint.MatchString(t) {
+			return valueError("k8s.taints must be KEY[=VALUE]:EFFECT with a NoSchedule, PreferNoSchedule or NoExecute effect")
 		}
 	}
 	return nil

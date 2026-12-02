@@ -396,6 +396,41 @@ func TestK8sFluxIsForMasters(t *testing.T) {
 	}
 }
 
+func TestK8sRegistration(t *testing.T) {
+	const keys = "provider_id = \"example://host-a/node-0\"\ntaints = [\"example.org/unregistered:NoExecute\", \"dedicated=db:NoSchedule\"]\n"
+	cfg, err := Parse([]byte(k8sClient + keys))
+	if err != nil {
+		t.Fatal(err)
+	}
+	conf := strings.Join(cfg.K8s.Conf, "\n")
+	for _, want := range []string{"K8S_PROVIDER_ID=example://host-a/node-0", "K8S_TAINTS=example.org/unregistered:NoExecute,dedicated=db:NoSchedule"} {
+		if !strings.Contains(conf, want) {
+			t.Errorf("no %s in %s", want, conf)
+		}
+	}
+	if cfg, err := Parse([]byte(k8sClient)); err != nil || strings.Contains(strings.Join(cfg.K8s.Conf, "\n"), "K8S_PROVIDER_ID") || strings.Contains(strings.Join(cfg.K8s.Conf, "\n"), "K8S_TAINTS") {
+		t.Errorf("a client without them: %v %+v", err, cfg)
+	}
+	if _, err := Parse([]byte(k8sMaster("provider_id = \"example://host-a/node-0\"\n", ""))); err != nil {
+		t.Errorf("a master with a provider ID: %v", err)
+	}
+	for _, bad := range []string{
+		k8sClient + "provider_id = \"node-0\"\n",
+		k8sClient + "provider_id = \"example://node-0;reboot\"\n",
+		k8sClient + "provider_id = \"example://$(reboot)\"\n",
+		k8sClient + "taints = \"dedicated=db:NoSchedule\"\n",
+		k8sClient + "taints = [\"dedicated=db\"]\n",
+		k8sClient + "taints = [\"dedicated=db:Sometimes\"]\n",
+		k8sClient + "taints = [\"dedicated=db:NoSchedule,other:NoExecute\"]\n",
+		k8sClient + "taints = [\"dedicated=$(reboot):NoSchedule\"]\n",
+		k8sMaster("taints = [\"dedicated=db:NoSchedule\"]\n", ""),
+	} {
+		if _, err := Parse([]byte(bad)); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+}
+
 func TestK8sSecretsAreForMasters(t *testing.T) {
 	const yaml = "issuer: https://auth.example.org\nmatch: '\\d+'\n"
 	good := k8sMaster("", "") + "\n[k8s.secrets.\"auth/dex\"]\n\"config.yaml\" = '''\n" + yaml + "'''\n\"ca.crt\" = '''\n" + pem("CERTIFICATE") + "'''\n" +

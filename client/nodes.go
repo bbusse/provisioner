@@ -11,21 +11,33 @@ import (
 
 var ErrNotFound = errors.New("not found")
 
-// NodeRequest is what a node is made from: The cluster it joins, the
-// hypervisor it runs on, its domain template and its disk image
-type NodeRequest struct {
+// NodeSpec is what a node is made from: The cluster it joins, the hypervisor
+// it runs on, its domain template and its disk image
+type NodeSpec struct {
 	Cluster    string `json:"cluster"`
 	Hypervisor string `json:"hypervisor"`
 	Template   string `json:"template"`
 	Image      string `json:"image"`
 }
 
+// NodeRequest adds what only the join takes, the taints the node registers
+// with as KEY[=VALUE]:EFFECT
+type NodeRequest struct {
+	NodeSpec
+	Taints []string `json:"taints,omitempty"`
+}
+
 // Node is a VM the provisioner made to join a cluster
 type Node struct {
 	Name string `json:"name"`
-	NodeRequest
+	NodeSpec
 	State   string    `json:"state"`
 	Created time.Time `json:"created"`
+}
+
+// ProviderID is what the node's kubelet registers as its provider ID
+func (n Node) ProviderID() string {
+	return "provisioner://" + n.Hypervisor + "/" + n.Name
 }
 
 const (

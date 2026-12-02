@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/bbusse/provisioner/client"
+	"github.com/bbusse/provisioner/internal/devicefile"
 	"github.com/bbusse/provisioner/internal/libvirt"
 	"github.com/bbusse/provisioner/internal/store"
 )
@@ -85,8 +86,9 @@ func (j *Jobs) Node(name string) (*client.Node, error) {
 	return nil, fmt.Errorf("node %s: %w", name, ErrNotFound)
 }
 
-// NodeCreate makes the device name as a client of the cluster, seals its
-// device file where it is served from, and then makes and starts its VM
+// NodeCreate makes the device name as a client of the cluster that registers
+// with its provider ID and the taints, seals its device file where it is
+// served from, and then makes and starts its VM
 // A node that is there already with the same request is left alone, what an
 // earlier try left behind is taken up again
 func (j *Jobs) NodeCreate(name string, req client.NodeRequest) error {
@@ -102,9 +104,13 @@ func (j *Jobs) NodeCreate(name string, req client.NodeRequest) error {
 	if !ok {
 		return fmt.Errorf("no hypervisor %q in PROVISIONER_HYPERVISORS", req.Hypervisor)
 	}
+	providerID := client.Node{Name: name, NodeSpec: req.NodeSpec}.ProviderID()
+	if err := devicefile.CheckRegistration(providerID, req.Taints); err != nil {
+		return err
+	}
 	switch n, err := j.Node(name); {
 	case err == nil:
-		if n.NodeRequest != req {
+		if n.NodeSpec != req.NodeSpec {
 			return fmt.Errorf("node %s exists on %s with cluster %s, template %s and image %s", name, n.Hypervisor, n.Cluster, n.Template, n.Image)
 		}
 		j.Log("node %s is on %s already", name, n.Hypervisor)
@@ -131,7 +137,11 @@ func (j *Jobs) NodeCreate(name string, req client.NodeRequest) error {
 		if err := os.Remove(j.Store.PlainPath(name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
-		if err := j.Config(ConfigOptions{Name: name, K8s: req.Cluster + ":client", NoWG: true}); err != nil {
+		more := "provider_id = " + tomlString(providerID) + "\n"
+		if len(req.Taints) > 0 {
+			more += "taints = " + tomlList(req.Taints) + "\n"
+		}
+		if err := j.Config(ConfigOptions{Name: name, K8s: req.Cluster + ":client", NoWG: true, k8s: more}); err != nil {
 			return err
 		}
 	}

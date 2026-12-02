@@ -42,7 +42,7 @@ const usage = `usage: provisioner serve
        provisioner k8s export DEVICE
        provisioner k8s deploy DEVICE HOST
        provisioner vm NAME -image IMAGE
-       provisioner node NAME -cluster CLUSTER -on HYPERVISOR -template TEMPLATE -image IMAGE
+       provisioner node NAME -cluster CLUSTER -on HYPERVISOR -template TEMPLATE -image IMAGE [-taint KEY[=VALUE]:EFFECT]...
        provisioner node NAME -rm
        provisioner nodes [CLUSTER]
        provisioner seal [NAME...]
@@ -175,6 +175,7 @@ func parse(cmd string, args []string) (call, error) {
 		fs.StringVar(&req.Hypervisor, "on", "", "")
 		fs.StringVar(&req.Template, "template", "", "")
 		fs.StringVar(&req.Image, "image", "", "")
+		fs.Var((*repeated)(&req.Taints), "taint", "")
 		if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 {
 			return call{}, bad
 		}

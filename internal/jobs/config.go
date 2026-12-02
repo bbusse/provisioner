@@ -20,6 +20,8 @@ type ConfigOptions struct {
 	SSHKeys  []string `json:"ssh_keys,omitempty"`
 	K8s      string   `json:"k8s,omitempty"`
 	NoWG     bool     `json:"no_wg,omitempty"`
+	// More [k8s] lines, a node's provider ID and taints
+	k8s string
 }
 
 var (
@@ -119,7 +121,7 @@ func (j *Jobs) Config(o ConfigOptions) error {
 		return err
 	}
 	if cluster != "" {
-		err = j.k8sJoin(name, cluster, role, signer)
+		err = j.k8sJoin(name, cluster, role, o.k8s, signer)
 	} else {
 		err = j.Store.Seal(name, signer, j.Log)
 	}

@@ -291,14 +291,14 @@ func (j *Jobs) K8s(device, cluster, role string) error {
 	if err != nil {
 		return err
 	}
-	if err := j.k8sJoin(device, cluster, role, signer); err != nil {
+	if err := j.k8sJoin(device, cluster, role, "", signer); err != nil {
 		return err
 	}
 	j.Log("commit and push devices/%s.cms, routers pull it", device)
 	return nil
 }
 
-func (j *Jobs) k8sJoin(device, cluster, role string, signer *store.Signer) error {
+func (j *Jobs) k8sJoin(device, cluster, role, more string, signer *store.Signer) error {
 	dir := filepath.Join(j.S.CertsDir, "k8s-"+cluster)
 	section, err := os.ReadFile(filepath.Join(dir, "k8s.toml"))
 	if err != nil || len(section) == 0 {
@@ -329,6 +329,7 @@ func (j *Jobs) k8sJoin(device, cluster, role string, signer *store.Signer) error
 	b.Write(text)
 	b.WriteString("\n")
 	b.Write(section)
+	b.WriteString(more)
 	if bootstrap {
 		b.WriteString("bootstrap = true\n")
 	}
