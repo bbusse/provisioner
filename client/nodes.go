@@ -13,7 +13,8 @@ var ErrNotFound = errors.New("not found")
 
 // NodeSpec is what a node is made from: The cluster it joins, the hypervisor
 // it runs on, its domain template and its disk image. Owner is whoever made
-// it, nobody when empty, and only who names the same owner removes it
+// it and the only one who removes it: Over the API the caller, by the CN of
+// its certificate, so a request need not name it and cannot name another
 type NodeSpec struct {
 	Cluster    string `json:"cluster"`
 	Hypervisor string `json:"hypervisor"`
@@ -77,11 +78,11 @@ func (c *Client) CreateNode(name string, req NodeRequest) error {
 	return c.call("POST", "/v1/nodes/"+url.PathEscape(name), req, nil)
 }
 
-// DeleteNode removes owner's node name, its VM, device file and certificate,
-// and answers ErrNotFound once nothing of it is left. A node of another
-// owner, or of none when owner is set, is refused
-func (c *Client) DeleteNode(name, owner string) error {
-	return c.call("DELETE", "/v1/nodes/"+url.PathEscape(name)+"?"+url.Values{"owner": {owner}}.Encode(), nil, nil)
+// DeleteNode removes the node name, its VM, device file and certificate, and
+// answers ErrNotFound once nothing of it is left. A node the caller does not
+// own is refused
+func (c *Client) DeleteNode(name string) error {
+	return c.call("DELETE", "/v1/nodes/"+url.PathEscape(name), nil, nil)
 }
 
 func (c *Client) Node(name string) (*Node, error) {

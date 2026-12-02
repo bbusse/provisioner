@@ -3,6 +3,7 @@ package client
 
 import (
 	"bytes"
+	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -21,6 +22,9 @@ type Response struct {
 type Client struct {
 	URL  string
 	HTTP *http.Client
+	// Name is the CN of the client certificate, who the API takes the
+	// caller as and what it has the nodes the caller makes as
+	Name string
 }
 
 func NewClient(url, certFile, keyFile, serverCAFile string) (*Client, error) {
@@ -28,10 +32,18 @@ func NewClient(url, certFile, keyFile, serverCAFile string) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Client{
+	c := &Client{
 		URL:  strings.TrimRight(url, "/"),
 		HTTP: &http.Client{Transport: &http.Transport{TLSClientConfig: cfg}, Timeout: 5 * time.Minute},
-	}, nil
+	}
+	if len(cfg.Certificates) > 0 {
+		leaf, err := x509.ParseCertificate(cfg.Certificates[0].Certificate[0])
+		if err != nil {
+			return nil, fmt.Errorf("client certificate: %w", err)
+		}
+		c.Name = leaf.Subject.CommonName
+	}
+	return c, nil
 }
 
 func (c *Client) Do(method, path string, body any, out any) error {

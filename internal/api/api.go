@@ -111,13 +111,21 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/nodes/{name}", s.admin(s.nodes))
 	mux.HandleFunc("POST /v1/nodes/{name}", s.job(func(j *jobs.Jobs, r *http.Request, body []byte) error {
 		var req client.NodeRequest
-		if err := decode(body, &req); err != nil {
+		err := decode(body, &req)
+		if err == nil {
+			req.Owner, err = caller(r, req.Owner)
+		}
+		if err != nil {
 			return err
 		}
 		return j.NodeCreate(r.PathValue("name"), req)
 	}))
 	mux.HandleFunc("DELETE /v1/nodes/{name}", s.job(func(j *jobs.Jobs, r *http.Request, _ []byte) error {
-		return j.NodeDelete(r.PathValue("name"), r.URL.Query().Get("owner"))
+		owner, err := caller(r, r.URL.Query().Get("owner"))
+		if err != nil {
+			return err
+		}
+		return j.NodeDelete(r.PathValue("name"), owner)
 	}))
 	mux.HandleFunc("POST /v1/seal", s.job(func(j *jobs.Jobs, r *http.Request, body []byte) error {
 		var req struct {
@@ -162,6 +170,16 @@ func reply(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	json.NewEncoder(w).Encode(v)
+}
+
+// caller is the owner a nodes request acts as: The CN of its certificate,
+// which no request can choose. One that names an owner must name that
+func caller(r *http.Request, named string) (string, error) {
+	cn := mtls.ClientCN(r)
+	if named != "" && named != cn {
+		return "", badRequest{fmt.Errorf("the owner is the caller, %s, not %s", cn, named)}
+	}
+	return cn, nil
 }
 
 func (s *Server) admin(next http.HandlerFunc) http.HandlerFunc {

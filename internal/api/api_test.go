@@ -22,11 +22,21 @@ import (
 	"github.com/bbusse/provisioner/internal/store"
 )
 
-// hypervisor has one node and nothing else
+// hypervisor has a node that is nobody's, one of the admin's own, and
+// nothing else
 type hypervisor struct{ jobs.Hypervisor }
 
+var removed []string
+
 func (hypervisor) Domains() ([]libvirt.Domain, error) {
-	return []libvirt.Domain{{Name: "node-0", Running: true, Meta: map[string]string{"cluster": "example", "created": "2026-01-02T03:04:05Z"}}}, nil
+	return []libvirt.Domain{
+		{Name: "node-0", Running: true, Meta: map[string]string{"cluster": "example", "created": "2026-01-02T03:04:05Z"}},
+		{Name: "node-9", Meta: map[string]string{"cluster": "mine", "owner": "admin-test"}},
+	}, nil
+}
+func (hypervisor) Remove(domain, volume string) error {
+	removed = append(removed, domain)
+	return nil
 }
 func (hypervisor) Exists(domain, volume string) (bool, error) { return false, nil }
 func (hypervisor) Close() error                               { return nil }
@@ -133,11 +143,37 @@ func TestAPI(t *testing.T) {
 	if _, err := admin.Node("node-1"); !errors.Is(err, client.ErrNotFound) {
 		t.Errorf("node-1: %v", err)
 	}
-	if err := admin.DeleteNode("node-1", ""); !errors.Is(err, client.ErrNotFound) {
+	if err := admin.DeleteNode("node-1"); !errors.Is(err, client.ErrNotFound) {
 		t.Errorf("deleted node-1: %v", err)
 	}
-	if err := admin.DeleteNode("node-0", "owner.example"); err == nil || !strings.Contains(err.Error(), "has no owner") {
-		t.Errorf("deleted nobody's node-0 as owner.example: %v", err)
+
+	// The owner is the caller's certificate: It removes what is its own and
+	// cannot name another owner
+	if admin.Name != "admin-test" {
+		t.Errorf("the client's name is %q", admin.Name)
+	}
+	if err := admin.DeleteNode("node-0"); err == nil || !strings.Contains(err.Error(), "has no owner") {
+		t.Errorf("deleted nobody's node-0: %v", err)
+	}
+	resp = Response{}
+	admin.Do("DELETE", "/v1/nodes/node-0?owner=", nil, &resp)
+	if !strings.Contains(resp.Error, "has no owner") {
+		t.Errorf("deleted nobody's node-0 as nobody: %+v", resp)
+	}
+	resp = Response{}
+	admin.Do("DELETE", "/v1/nodes/node-9?owner=someone", nil, &resp)
+	if !strings.Contains(resp.Error, "the owner is the caller") {
+		t.Errorf("deleted node-9 as someone: %+v", resp)
+	}
+	other := client.NodeRequest{NodeSpec: client.NodeSpec{Cluster: "example", Hypervisor: "host-a", Template: "small", Image: "test", Owner: "someone"}}
+	if err := admin.CreateNode("node-2", other); err == nil || !strings.Contains(err.Error(), "the owner is the caller") {
+		t.Errorf("made node-2 as someone: %v", err)
+	}
+	if len(removed) != 0 {
+		t.Fatalf("removed %v", removed)
+	}
+	if err := admin.DeleteNode("node-9"); err != nil || len(removed) != 1 || removed[0] != "node-9" {
+		t.Errorf("deleted the admin's own node-9: %v, removed %v", err, removed)
 	}
 	if err := admin.CreateNode("node-1", client.NodeRequest{NodeSpec: client.NodeSpec{Cluster: "example", Hypervisor: "host-b", Template: "small", Image: "test"}}); err == nil || !strings.Contains(err.Error(), "host-b") {
 		t.Errorf("made node-1 on a hypervisor that is not there: %v", err)
