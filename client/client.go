@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/bbusse/provisioner/internal/mtls"
@@ -25,6 +26,34 @@ type Client struct {
 	// Name is the CN of the client certificate, who the API takes the
 	// caller as and what it has the nodes the caller makes as
 	Name string
+	// Find looks the API up while URL is empty, and again after a call
+	// that did not get through to it. Discover is one
+	Find func() (string, error)
+	mu   sync.Mutex
+}
+
+// base is where the API is, found first when nobody said
+func (c *Client) base() (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.URL == "" && c.Find != nil {
+		url, err := c.Find()
+		if err != nil {
+			return "", err
+		}
+		c.URL = strings.TrimRight(url, "/")
+	}
+	return c.URL, nil
+}
+
+// lost forgets an API that was found and did not answer, the next call
+// looks again
+func (c *Client) lost(base string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.Find != nil && c.URL == base {
+		c.URL = ""
+	}
 }
 
 func NewClient(url, certFile, keyFile, serverCAFile string) (*Client, error) {
@@ -60,7 +89,11 @@ func (c *Client) do(method, path string, body any, out any) (int, error) {
 		}
 		reader = bytes.NewReader(data)
 	}
-	req, err := http.NewRequest(method, c.URL+path, reader)
+	base, err := c.base()
+	if err != nil {
+		return 0, err
+	}
+	req, err := http.NewRequest(method, base+path, reader)
 	if err != nil {
 		return 0, err
 	}
@@ -69,6 +102,7 @@ func (c *Client) do(method, path string, body any, out any) (int, error) {
 	}
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
+		c.lost(base)
 		return 0, err
 	}
 	defer resp.Body.Close()
