@@ -10,6 +10,7 @@ import (
 	"log"
 	"net/http"
 	"path/filepath"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -146,6 +147,8 @@ func (s *Server) Handler() http.Handler {
 
 type badRequest struct{ error }
 
+type panicked struct{ error }
+
 func decode(body []byte, v any) error {
 	if len(bytes.TrimSpace(body)) == 0 {
 		return nil
@@ -160,11 +163,14 @@ func decode(body []byte, v any) error {
 
 func status(err error) int {
 	var bad badRequest
+	var crash panicked
 	switch {
 	case err == nil:
 		return http.StatusOK
 	case errors.As(err, &bad):
 		return http.StatusBadRequest
+	case errors.As(err, &crash):
+		return http.StatusInternalServerError
 	case errors.Is(err, jobs.ErrNotFound):
 		return http.StatusNotFound
 	}
@@ -221,7 +227,8 @@ func (s *Server) job(run func(*jobs.Jobs, *http.Request, []byte) error) http.Han
 	return s.admin(s.locked(run))
 }
 
-// locked runs one job at a time
+// locked runs one job at a time. One that panics answers with that and
+// gives the lock back, or every job after it would wait for good
 func (s *Server) locked(run func(*jobs.Jobs, *http.Request, []byte) error) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
@@ -230,13 +237,22 @@ func (s *Server) locked(run func(*jobs.Jobs, *http.Request, []byte) error) http.
 			return
 		}
 		var resp Response
-		s.mu.Lock()
-		j := s.NewJobs(s.Settings, func(format string, args ...any) {
-			resp.Log = append(resp.Log, fmt.Sprintf(format, args...))
-		})
-		started := time.Now()
-		err = run(j, r, body)
-		s.mu.Unlock()
+		var started time.Time
+		err = func() (err error) {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			started = time.Now()
+			defer func() {
+				if p := recover(); p != nil {
+					s.Logger.Printf("%s %s panicked: %v\n%s", r.Method, r.URL.Path, p, debug.Stack())
+					err = panicked{fmt.Errorf("panic: %v", p)}
+				}
+			}()
+			j := s.NewJobs(s.Settings, func(format string, args ...any) {
+				resp.Log = append(resp.Log, fmt.Sprintf(format, args...))
+			})
+			return run(j, r, body)
+		}()
 		if err != nil {
 			resp.Error = err.Error()
 		}

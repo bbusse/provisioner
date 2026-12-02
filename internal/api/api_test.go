@@ -230,6 +230,18 @@ func TestAPI(t *testing.T) {
 	if _, err := dev.Nodes(""); err == nil || err.Error() != "neither an admin nor a node client" {
 		t.Errorf("a device certificate lists nodes: %v", err)
 	}
+	// A job that panics answers for it and lets the next one run
+	server.NewJobs = func(*settings.Settings, func(string, ...any)) *jobs.Jobs { panic("no jobs") }
+	resp = Response{}
+	if err := admin.Do("POST", "/v1/seal", nil, &resp); err != nil || !strings.Contains(resp.Error, "no jobs") {
+		t.Errorf("a job that panics: %v %+v", err, resp)
+	}
+	server.NewJobs = newJobs
+	resp = Response{}
+	if err := admin.Do("POST", "/v1/seal", nil, &resp); err != nil || strings.Contains(resp.Error, "no jobs") {
+		t.Errorf("the job after one that panicked: %v %+v", err, resp)
+	}
+
 	stranger, _ := client.NewClient(ts.URL, strangerCert, strangerKey, caPath)
 	if err := stranger.Do("GET", "/v1/devices", nil, &devices); err == nil {
 		t.Error("a certificate from another CA gets through")
