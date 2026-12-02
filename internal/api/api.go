@@ -117,7 +117,7 @@ func (s *Server) Handler() http.Handler {
 		return j.NodeCreate(r.PathValue("name"), req)
 	}))
 	mux.HandleFunc("DELETE /v1/nodes/{name}", s.job(func(j *jobs.Jobs, r *http.Request, _ []byte) error {
-		return j.NodeDelete(r.PathValue("name"))
+		return j.NodeDelete(r.PathValue("name"), r.URL.Query().Get("owner"))
 	}))
 	mux.HandleFunc("POST /v1/seal", s.job(func(j *jobs.Jobs, r *http.Request, body []byte) error {
 		var req struct {

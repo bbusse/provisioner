@@ -68,7 +68,7 @@ func TestNode(t *testing.T) {
 		t.Errorf("made node-0 again from another image: %v", err)
 	}
 
-	e.must(e.j.NodeDelete("node-0"))
+	e.must(e.j.NodeDelete("node-0", ""))
 	if len(h.volumes) != 0 || h.defined != "" {
 		t.Errorf("left volumes %v, domain %q", h.volumes, h.defined)
 	}
@@ -77,7 +77,7 @@ func TestNode(t *testing.T) {
 			t.Errorf("left %s", p)
 		}
 	}
-	if err := e.j.NodeDelete("node-0"); !errors.Is(err, ErrNotFound) {
+	if err := e.j.NodeDelete("node-0", ""); !errors.Is(err, ErrNotFound) {
 		t.Errorf("deleted node-0 twice: %v", err)
 	}
 	if _, err := e.j.Node("node-0"); !errors.Is(err, ErrNotFound) {
@@ -93,6 +93,7 @@ func TestNodeChecks(t *testing.T) {
 		"template":   func(r *client.NodeRequest) { r.Template = "" },
 		"image":      func(r *client.NodeRequest) { r.Image = "a b" },
 		"taints":     func(r *client.NodeRequest) { r.Taints = []string{"a=b:NoSchedule;reboot"} },
+		"owner":      func(r *client.NodeRequest) { r.Owner = "a b" },
 	} {
 		req := nodeRequest
 		set(&req)
@@ -114,11 +115,11 @@ func TestNodeLeavesDevicesAlone(t *testing.T) {
 	if err := e.j.NodeCreate("dev-0", nodeRequest); err == nil || !strings.Contains(err.Error(), "is a device already") {
 		t.Errorf("made a node over dev-0: %v", err)
 	}
-	if err := e.j.NodeDelete("dev-0"); !errors.Is(err, ErrNotFound) {
+	if err := e.j.NodeDelete("dev-0", ""); !errors.Is(err, ErrNotFound) {
 		t.Errorf("deleted dev-0: %v", err)
 	}
 	e.must(e.j.VM("vm-0", "test-amd64"))
-	if err := e.j.NodeDelete("vm-0"); err == nil || !strings.Contains(err.Error(), "not a node") {
+	if err := e.j.NodeDelete("vm-0", ""); err == nil || !strings.Contains(err.Error(), "not a node") {
 		t.Errorf("deleted vm-0: %v", err)
 	}
 	if h.volumes["vm-0.raw"] == "" || !store.Exists(e.j.Store.CertPath("vm-0")) || !store.Exists(e.j.Store.CertPath("dev-0")) {
@@ -147,7 +148,7 @@ func TestNodeTakesUpAFailedTry(t *testing.T) {
 	if err := e.j.NodeCreate("node-1", nodeRequest); err == nil {
 		t.Fatal("no error")
 	}
-	e.must(e.j.NodeDelete("node-1"))
+	e.must(e.j.NodeDelete("node-1", ""))
 	if _, err := os.Stat(e.j.Store.SealedPath("node-1")); err == nil {
 		t.Error("the delete left the device file of a node without a VM")
 	}
@@ -166,10 +167,66 @@ func TestNodeNeedsEveryHypervisor(t *testing.T) {
 	if _, err := e.j.Nodes(""); err == nil || !strings.Contains(err.Error(), "host-b") {
 		t.Errorf("listed nodes without host-b: %v", err)
 	}
-	if err := e.j.NodeDelete("node-0"); err == nil || errors.Is(err, ErrNotFound) {
+	if err := e.j.NodeDelete("node-0", ""); err == nil || errors.Is(err, ErrNotFound) {
 		t.Errorf("deleted node-0 without host-b: %v", err)
 	}
 	if err := e.j.NodeCreate("node-1", nodeRequest); err == nil {
 		t.Error("made node-1 without host-b")
+	}
+}
+
+// A node goes only for the owner it was made for, and a VM that is not a
+// node's never goes
+func TestNodeOwner(t *testing.T) {
+	e, h, _ := nodeSetup(t)
+	owned := nodeRequest
+	owned.Owner = "owner.example"
+	e.must(e.j.NodeCreate("node-0", owned))
+	if n, err := e.j.Node("node-0"); err != nil || n.Owner != "owner.example" {
+		t.Fatalf("node-0: %+v %v", n, err)
+	}
+	if err := e.j.NodeCreate("node-0", nodeRequest); err == nil || !strings.Contains(err.Error(), "exists") {
+		t.Errorf("made owner.example's node-0 again for nobody: %v", err)
+	}
+	for _, other := range []string{"", "other.example"} {
+		if err := e.j.NodeDelete("node-0", other); err == nil || !strings.Contains(err.Error(), "is owner.example's") {
+			t.Errorf("deleted node-0 as %q: %v", other, err)
+		}
+	}
+	if h.volumes["node-0.raw"] == "" || h.defined == "" || !store.Exists(e.j.Store.SealedPath("node-0")) {
+		t.Fatal("a refused delete removed something")
+	}
+	e.must(e.j.NodeDelete("node-0", "owner.example"))
+
+	e.must(e.j.NodeCreate("node-1", nodeRequest))
+	if err := e.j.NodeDelete("node-1", "owner.example"); err == nil || !strings.Contains(err.Error(), "has no owner") {
+		t.Errorf("deleted nobody's node-1 as owner.example: %v", err)
+	}
+	if h.volumes["node-1.raw"] == "" || !store.Exists(e.j.Store.SealedPath("node-1")) {
+		t.Fatal("a refused delete removed something")
+	}
+	e.must(e.j.NodeDelete("node-1", ""))
+
+	// What a failed try left is its owner's as well
+	h.failStage = "define"
+	if err := e.j.NodeCreate("node-2", owned); err == nil {
+		t.Fatal("no error")
+	}
+	h.failStage = ""
+	if err := e.j.NodeCreate("node-2", nodeRequest); err == nil || !strings.Contains(err.Error(), "is owner.example's") {
+		t.Errorf("took up owner.example's node-2 for nobody: %v", err)
+	}
+	if err := e.j.NodeDelete("node-2", ""); err == nil || !strings.Contains(err.Error(), "is owner.example's") {
+		t.Errorf("deleted the files of node-2 for nobody: %v", err)
+	}
+
+	// A VM of the node's name that this did not make stays, the node's files go
+	h.defined, h.volumes["node-2.raw"] = "<domain type='bhyve'><name>node-2</name></domain>", "disk"
+	e.must(e.j.NodeDelete("node-2", "owner.example"))
+	if h.defined == "" || h.volumes["node-2.raw"] == "" {
+		t.Error("removed a VM that carries no node's metadata")
+	}
+	if store.Exists(e.j.Store.SealedPath("node-2")) {
+		t.Error("left the device file of node-2")
 	}
 }

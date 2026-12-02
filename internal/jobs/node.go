@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/bbusse/provisioner/client"
@@ -21,9 +22,25 @@ var ErrNotFound = client.ErrNotFound
 
 // A node is a device with a VM that this made: Its domain carries metadata
 // and certs/NAME/node marks its files. Only what carries one of the two is
-// ever removed
+// ever removed, and only for the owner both name
 func (j *Jobs) nodeMarker(name string) string {
 	return filepath.Join(j.Store.CertDir(name), "node")
+}
+
+// nodeOwner is who the marker says the node's files belong to
+func (j *Jobs) nodeOwner(name string) (owner string, marked bool, err error) {
+	data, err := os.ReadFile(j.nodeMarker(name))
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", false, nil
+	}
+	return strings.TrimSpace(string(data)), err == nil, err
+}
+
+func notOwners(name, owner string) error {
+	if owner == "" {
+		return fmt.Errorf("node %s has no owner", name)
+	}
+	return fmt.Errorf("node %s is %s's", name, owner)
 }
 
 // eachHypervisor calls do with every hypervisor and fails when one does not
@@ -61,6 +78,7 @@ func (j *Jobs) Nodes(cluster string) ([]client.Node, error) {
 			}
 			n := client.Node{Name: d.Name, State: client.NodeStopped}
 			n.Cluster, n.Hypervisor, n.Template, n.Image = d.Meta["cluster"], on, d.Meta["template"], d.Meta["image"]
+			n.Owner = d.Meta["owner"]
 			n.Created, _ = time.Parse(time.RFC3339, d.Meta["created"])
 			if d.Running {
 				n.State = client.NodeRunning
@@ -90,7 +108,7 @@ func (j *Jobs) Node(name string) (*client.Node, error) {
 // with its provider ID and the taints, seals its device file where it is
 // served from, and then makes and starts its VM
 // A node that is there already with the same request is left alone, what an
-// earlier try left behind is taken up again
+// earlier try of the same owner left behind is taken up again
 func (j *Jobs) NodeCreate(name string, req client.NodeRequest) error {
 	if err := checkDevice(name); err != nil {
 		return err
@@ -99,6 +117,9 @@ func (j *Jobs) NodeCreate(name string, req client.NodeRequest) error {
 		if store.CheckName(v) != nil {
 			return fmt.Errorf("not a %s name: %q", what, v)
 		}
+	}
+	if req.Owner != "" && store.CheckName(req.Owner) != nil {
+		return fmt.Errorf("not an owner name: %q", req.Owner)
 	}
 	hv, ok := j.S.Hypervisors[req.Hypervisor]
 	if !ok {
@@ -111,7 +132,7 @@ func (j *Jobs) NodeCreate(name string, req client.NodeRequest) error {
 	switch n, err := j.Node(name); {
 	case err == nil:
 		if n.NodeSpec != req.NodeSpec {
-			return fmt.Errorf("node %s exists on %s with cluster %s, template %s and image %s", name, n.Hypervisor, n.Cluster, n.Template, n.Image)
+			return fmt.Errorf("node %s exists on %s with cluster %s, template %s, image %s and owner %q", name, n.Hypervisor, n.Cluster, n.Template, n.Image, n.Owner)
 		}
 		j.Log("node %s is on %s already", name, n.Hypervisor)
 		return nil
@@ -119,8 +140,14 @@ func (j *Jobs) NodeCreate(name string, req client.NodeRequest) error {
 		return err
 	}
 
-	marker := j.nodeMarker(name)
-	if !store.Exists(marker) {
+	owner, marked, err := j.nodeOwner(name)
+	if err != nil {
+		return err
+	}
+	if marked && owner != req.Owner {
+		return notOwners(name, owner)
+	}
+	if !marked {
 		for _, p := range []string{j.Store.CertDir(name), j.Store.PlainPath(name), j.Store.SealedPath(name)} {
 			if _, err := os.Stat(p); err == nil {
 				return fmt.Errorf("%s is a device already, %s exists", name, p)
@@ -129,7 +156,7 @@ func (j *Jobs) NodeCreate(name string, req client.NodeRequest) error {
 		if err := store.PrivateDir(j.S.CertsDir, j.Store.CertDir(name)); err != nil {
 			return err
 		}
-		if err := store.WriteFile(marker, []byte(req.Hypervisor+"\n"), 0o600); err != nil {
+		if err := store.WriteFile(j.nodeMarker(name), []byte(req.Owner+"\n"), 0o600); err != nil {
 			return err
 		}
 	}
@@ -146,34 +173,49 @@ func (j *Jobs) NodeCreate(name string, req client.NodeRequest) error {
 		}
 	}
 	return j.vm(name, req.Image, req.Template, hv.Addr, map[string]string{
-		"cluster": req.Cluster, "template": req.Template, "image": req.Image,
+		"cluster": req.Cluster, "template": req.Template, "image": req.Image, "owner": req.Owner,
 		"created": time.Now().UTC().Format(time.RFC3339),
 	})
 }
 
-// NodeDelete removes the node's VM and disk from whichever hypervisor has
-// them, then its device file and certificate. It answers ErrNotFound once
-// nothing of the node is left
-func (j *Jobs) NodeDelete(name string) error {
+// NodeDelete removes owner's node: Its VM and disk from whichever hypervisor
+// has them, then its device file and certificate. It answers ErrNotFound
+// once nothing of the node is left
+// A VM only goes with a node's metadata that names owner. One of that name
+// without metadata is somebody else's, and a disk without a VM may be, so
+// both stay
+func (j *Jobs) NodeDelete(name, owner string) error {
 	if err := checkDevice(name); err != nil {
 		return err
 	}
-	marked := store.Exists(j.nodeMarker(name))
+	have, marked, err := j.nodeOwner(name)
+	if err != nil {
+		return err
+	}
+	if marked && have != owner {
+		return notOwners(name, have)
+	}
 	volume := name + ".raw"
 	found := marked
-	err := j.eachHypervisor(func(on string, h Hypervisor) error {
-		exists, err := h.Exists(name, volume)
-		if err != nil || !exists {
+	err = j.eachHypervisor(func(on string, h Hypervisor) error {
+		domains, err := h.Domains()
+		if err != nil {
 			return err
 		}
-		if !marked {
-			domains, err := h.Domains()
-			if err != nil {
+		i := slices.IndexFunc(domains, func(d libvirt.Domain) bool { return d.Name == name })
+		if i < 0 {
+			exists, err := h.Exists(name, volume)
+			if err != nil || !exists {
 				return err
 			}
-			if !slices.ContainsFunc(domains, func(d libvirt.Domain) bool { return d.Name == name }) {
+			if !marked {
 				return fmt.Errorf("%s is not a node", name)
 			}
+			j.Log("left %s on %s, a domain or volume without a node's metadata", name, on)
+			return nil
+		}
+		if have := domains[i].Meta["owner"]; have != owner {
+			return notOwners(name, have)
 		}
 		if err := h.Remove(name, volume); err != nil {
 			return err

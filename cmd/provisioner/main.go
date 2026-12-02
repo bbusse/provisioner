@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/user"
@@ -42,8 +43,8 @@ const usage = `usage: provisioner serve
        provisioner k8s export DEVICE
        provisioner k8s deploy DEVICE HOST
        provisioner vm NAME -image IMAGE
-       provisioner node NAME -cluster CLUSTER -on HYPERVISOR -template TEMPLATE -image IMAGE [-taint KEY[=VALUE]:EFFECT]...
-       provisioner node NAME -rm
+       provisioner node NAME -cluster CLUSTER -on HYPERVISOR -template TEMPLATE -image IMAGE [-owner OWNER] [-taint KEY[=VALUE]:EFFECT]...
+       provisioner node NAME -rm [-owner OWNER]
        provisioner nodes [CLUSTER]
        provisioner seal [NAME...]
        provisioner open NAME
@@ -166,11 +167,11 @@ func parse(cmd string, args []string) (call, error) {
 			return call{}, bad
 		}
 		name := args[0]
-		if len(args) == 2 && args[1] == "-rm" {
-			return call{"DELETE", "/v1/nodes/" + name, nil, func(j *jobs.Jobs) error { return j.NodeDelete(name) }}, nil
-		}
 		var req client.NodeRequest
+		var rm bool
 		fs := flag.NewFlagSet("node", flag.ContinueOnError)
+		fs.BoolVar(&rm, "rm", false, "")
+		fs.StringVar(&req.Owner, "owner", "", "")
 		fs.StringVar(&req.Cluster, "cluster", "", "")
 		fs.StringVar(&req.Hypervisor, "on", "", "")
 		fs.StringVar(&req.Template, "template", "", "")
@@ -178,6 +179,13 @@ func parse(cmd string, args []string) (call, error) {
 		fs.Var((*repeated)(&req.Taints), "taint", "")
 		if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 {
 			return call{}, bad
+		}
+		if rm {
+			owner := req.Owner
+			if req.NodeSpec != (client.NodeSpec{Owner: owner}) || len(req.Taints) != 0 {
+				return call{}, bad
+			}
+			return call{"DELETE", "/v1/nodes/" + name + "?" + url.Values{"owner": {owner}}.Encode(), nil, func(j *jobs.Jobs) error { return j.NodeDelete(name, owner) }}, nil
 		}
 		return call{"POST", "/v1/nodes/" + name, req, func(j *jobs.Jobs) error { return j.NodeCreate(name, req) }}, nil
 	case "seal":
@@ -280,8 +288,8 @@ func main() {
 			die("%v", err)
 		}
 		for _, n := range nodes {
-			fmt.Printf("%-24s %-8s cluster=%s on=%s template=%s image=%s created=%s\n",
-				n.Name, n.State, n.Cluster, n.Hypervisor, n.Template, n.Image, n.Created.Format(time.RFC3339))
+			fmt.Printf("%-24s %-8s cluster=%s on=%s template=%s image=%s owner=%s created=%s\n",
+				n.Name, n.State, n.Cluster, n.Hypervisor, n.Template, n.Image, n.Owner, n.Created.Format(time.RFC3339))
 		}
 		return
 	}
