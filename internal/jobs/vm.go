@@ -20,7 +20,12 @@ import (
 // Hypervisor is where vm defines and starts a device's VM
 type Hypervisor interface {
 	Exists(domain, volume string) (bool, error)
+	Volume(name string) (bool, error)
+	Volumes() ([]string, error)
 	Upload(volume string, r io.Reader, size int64) (string, error)
+	Clone(from, to string) (string, error)
+	ReadVolume(volume string, w io.Writer, offset, length int64) error
+	WriteVolume(volume string, r io.Reader, offset, length int64) error
 	DeleteVolume(volume string) error
 	Define(xml string) error
 	Start(domain string) error
@@ -57,9 +62,9 @@ func (j *Jobs) openImages() (Images, error) {
 	return artifact.Parse(j.S.VMSource, strings.TrimSpace(string(token)))
 }
 
-// VM puts the disk image artifact disk-image-IMAGE with name's certificate
-// on its ESP into the hypervisor's pool as NAME.raw, defines the domain
-// from the template libvirt/NAME.xml and starts it
+// VM has the hypervisor copy the disk image artifact disk-image-IMAGE to
+// NAME.raw in its pool, puts name's certificate on its ESP, defines the
+// domain from the template libvirt/NAME.xml and starts it
 func (j *Jobs) VM(name, image string) error {
 	return j.vm(name, image, name, j.S.Libvirt, nil)
 }
@@ -125,36 +130,19 @@ func (j *Jobs) vm(name, image, from, addr string, meta map[string]string) error 
 	if err != nil {
 		return err
 	}
-	j.Log("fetching %s of run %d from %s", a.Name, a.Run.ID, a.Created.Format(time.RFC3339))
-	dir, err := os.MkdirTemp(j.S.Tmp, "provisioner-vm-")
+	base, err := j.base(h, images, a)
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(dir)
-	raw, err := images.Fetch(a, dir)
-	if err != nil {
-		return err
-	}
-	if err := esp.Write(raw, files); err != nil {
-		return err
-	}
-	j.Log("put the certificate of %s on the ESP of %s", name, filepath.Base(raw))
-
-	f, err := os.Open(raw)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	st, err := f.Stat()
-	if err != nil {
-		return err
-	}
-	disk, err := h.Upload(volume, f, st.Size())
+	disk, err := h.Clone(base, volume)
 	if err == nil {
-		j.Log("uploaded %s to %s as %s", filepath.Base(raw), h, disk)
-		var xml strings.Builder
-		if err = tmpl.Execute(&xml, struct{ Name, Disk string }{name, disk}); err == nil {
-			err = h.Define(xml.String())
+		j.Log("%s copied %s to %s", h, base, disk)
+		if err = j.writeESP(h, volume, files); err == nil {
+			j.Log("put the certificate of %s on the ESP of %s", name, volume)
+			var xml strings.Builder
+			if err = tmpl.Execute(&xml, struct{ Name, Disk string }{name, disk}); err == nil {
+				err = h.Define(xml.String())
+			}
 		}
 	}
 	if err != nil {
@@ -168,4 +156,92 @@ func (j *Jobs) vm(name, image, from, addr string, meta map[string]string) error 
 	}
 	j.Log("%s runs on %s", name, h)
 	return nil
+}
+
+// base is the volume of h that holds the disk image a as it was built. It
+// goes there once, every disk made of it is a copy that h makes by itself.
+// The bases of the image's earlier builds go, no disk needs them
+func (j *Jobs) base(h Hypervisor, images Images, a *artifact.Artifact) (string, error) {
+	base := fmt.Sprintf("%s.%d.base", a.Name, a.ID)
+	if ok, err := h.Volume(base); err != nil || ok {
+		return base, err
+	}
+	j.Log("fetching %s of run %d from %s", a.Name, a.Run.ID, a.Created.Format(time.RFC3339))
+	dir, err := os.MkdirTemp(j.S.Tmp, "provisioner-vm-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(dir)
+	raw, err := images.Fetch(a, dir)
+	if err != nil {
+		return "", err
+	}
+	f, err := os.Open(raw)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	// An upload that broke off looks like any other volume, so it goes to a
+	// name of its own and base is only ever a copy of a whole one
+	part := base + ".part"
+	if err := h.DeleteVolume(part); err != nil {
+		return "", err
+	}
+	_, err = h.Upload(part, f, st.Size())
+	if err == nil {
+		_, err = h.Clone(part, base)
+	}
+	if derr := h.DeleteVolume(part); derr != nil {
+		j.Log("could not remove %s from %s: %v", part, h, derr)
+	}
+	if err != nil {
+		return "", err
+	}
+	j.Log("uploaded %s to %s as %s", filepath.Base(raw), h, base)
+
+	volumes, err := h.Volumes()
+	if err != nil {
+		return "", err
+	}
+	for _, v := range volumes {
+		id, isBase := strings.CutSuffix(strings.TrimPrefix(v, a.Name+"."), ".base")
+		if v == base || !isBase || !strings.HasPrefix(v, a.Name+".") || strings.Trim(id, "0123456789") != "" {
+			continue
+		}
+		if err := h.DeleteVolume(v); err != nil {
+			return "", err
+		}
+		j.Log("removed %s from %s", v, h)
+	}
+	return base, nil
+}
+
+// writeESP puts files on the EFI system partition of volume. Of the volume
+// only its partition table and that partition come here, and only the
+// partition goes back
+func (j *Jobs) writeESP(h Hypervisor, volume string, files map[string][]byte) error {
+	f, err := os.CreateTemp(j.S.Tmp, "provisioner-esp-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	defer f.Close()
+	if err := h.ReadVolume(volume, f, 0, esp.Head); err != nil {
+		return err
+	}
+	start, size, err := esp.Extent(f.Name())
+	if err != nil {
+		return err
+	}
+	if err := h.ReadVolume(volume, io.NewOffsetWriter(f, start), start, size); err != nil {
+		return err
+	}
+	if err := esp.Write(f.Name(), files); err != nil {
+		return err
+	}
+	return h.WriteVolume(volume, io.NewSectionReader(f, start, size), start, size)
 }

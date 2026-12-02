@@ -2,9 +2,12 @@ package jobs
 
 import (
 	"errors"
+	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +15,8 @@ import (
 	"github.com/bbusse/provisioner/internal/artifact"
 	"github.com/bbusse/provisioner/internal/esp/esptest"
 	"github.com/bbusse/provisioner/internal/libvirt"
+	"github.com/diskfs/go-diskfs/backend/file"
+	"github.com/diskfs/go-diskfs/filesystem/fat32"
 	"github.com/diskfs/go-diskfs/partition/gpt"
 )
 
@@ -19,31 +24,83 @@ type fakeHypervisor struct {
 	t         *testing.T
 	exists    bool
 	failStage string
-	volumes   map[string]string
-	defined   string
-	started   string
-	uri       string
-	addr      string
+	// The file each volume is, and how many bytes of them came and went
+	volumes  map[string]string
+	up, down int64
+	defined  string
+	started  string
+	uri      string
+	addr     string
 }
 
 func (h *fakeHypervisor) Exists(domain, volume string) (bool, error) {
 	return h.exists || h.volumes[volume] != "", nil
 }
 
-func (h *fakeHypervisor) Upload(volume string, r io.Reader, size int64) (string, error) {
-	if h.failStage == "upload" {
-		return "", errors.New("upload failed")
+func (h *fakeHypervisor) Volume(name string) (bool, error) { return h.volumes[name] != "", nil }
+
+func (h *fakeHypervisor) Volumes() ([]string, error) {
+	return slices.Collect(maps.Keys(h.volumes)), nil
+}
+
+func (h *fakeHypervisor) Clone(from, to string) (string, error) {
+	if h.failStage == "clone "+to {
+		return "", errors.New("clone failed")
 	}
+	data, err := os.ReadFile(h.volumes[from])
+	if err != nil {
+		return "", err
+	}
+	return h.put(to, data), nil
+}
+
+func (h *fakeHypervisor) put(volume string, data []byte) string {
 	p := filepath.Join(h.t.TempDir(), volume)
-	data, err := io.ReadAll(r)
-	if err != nil || int64(len(data)) != size {
-		h.t.Fatalf("uploaded %d of %d bytes: %v", len(data), size, err)
-	}
 	if err := os.WriteFile(p, data, 0o600); err != nil {
 		h.t.Fatal(err)
 	}
 	h.volumes[volume] = p
-	return "/var/lib/libvirt/images/" + volume, nil
+	return "/var/lib/libvirt/images/" + volume
+}
+
+func (h *fakeHypervisor) ReadVolume(volume string, w io.Writer, offset, length int64) error {
+	f, err := os.Open(h.volumes[volume])
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	n, err := io.Copy(w, io.NewSectionReader(f, offset, length))
+	h.down += n
+	return err
+}
+
+func (h *fakeHypervisor) WriteVolume(volume string, r io.Reader, offset, length int64) error {
+	if h.failStage == "esp" {
+		return errors.New("write failed")
+	}
+	f, err := os.OpenFile(h.volumes[volume], os.O_WRONLY, 0)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	n, err := io.Copy(io.NewOffsetWriter(f, offset), io.LimitReader(r, length))
+	h.up += n
+	if err == nil && n != length {
+		err = fmt.Errorf("wrote %d of %d bytes", n, length)
+	}
+	return err
+}
+
+func (h *fakeHypervisor) Upload(volume string, r io.Reader, size int64) (string, error) {
+	if h.failStage == "upload" {
+		return "", errors.New("upload failed")
+	}
+	data, err := io.ReadAll(r)
+	if err != nil || int64(len(data)) != size {
+		h.t.Fatalf("uploaded %d of %d bytes: %v", len(data), size, err)
+	}
+	h.up += size
+	return h.put(volume, data), nil
 }
 
 func (h *fakeHypervisor) DeleteVolume(volume string) error {
@@ -90,13 +147,15 @@ func (h *fakeHypervisor) String() string { return "the fake hypervisor" }
 type fakeImages struct {
 	t       *testing.T
 	fetched []string
+	// A later build of the image has a higher one
+	build int64
 }
 
 func (f *fakeImages) Latest(name string) (*artifact.Artifact, error) {
 	if name != "disk-image-test-amd64" {
 		return nil, errors.New("no artifact " + name)
 	}
-	a := &artifact.Artifact{ID: 2, Name: name, Created: time.Date(2026, 10, 28, 6, 9, 23, 0, time.UTC)}
+	a := &artifact.Artifact{ID: 2 + f.build, Name: name, Created: time.Date(2026, 10, 28, 6, 9, 23, 0, time.UTC)}
 	a.Run.ID = 12
 	return a, nil
 }
@@ -167,6 +226,79 @@ func TestVM(t *testing.T) {
 	}
 }
 
+func vmCert(e *env, name string) {
+	dir := e.j.Store.CertDir(name)
+	e.must(os.MkdirAll(dir, 0o700))
+	e.must(os.WriteFile(filepath.Join(dir, "ca.pem"), []byte("ca\n"), 0o600))
+	e.must(os.WriteFile(e.j.Store.CertPath(name), []byte("cert of "+name+"\n"), 0o600))
+	e.must(os.WriteFile(e.j.Store.KeyPath(name), []byte("key\n"), 0o600))
+	e.must(os.WriteFile(filepath.Join(e.j.S.LibvirtDir, name+".xml"), []byte(domainTemplate), 0o600))
+}
+
+// The image goes to the hypervisor once, as a base that stays as it was
+// built. A VM's disk is the hypervisor's copy of it, and all that comes and
+// goes for one is its partition table and its ESP
+func TestVMBase(t *testing.T) {
+	e, h, images := vmSetup(t)
+	const base, esp = "disk-image-test-amd64.2.base", 80 << 20
+	e.must(e.j.VM("vm-0", "test-amd64"))
+	if _, ok := h.volumes[base]; !ok || len(h.volumes) != 2 {
+		t.Fatalf("volumes %v", h.volumes)
+	}
+	st, err := os.Stat(h.volumes[base])
+	e.must(err)
+	if h.up != st.Size()+esp || h.down != 1<<20+esp {
+		t.Errorf("the first VM: %d up and %d down for an image of %d", h.up, h.down, st.Size())
+	}
+
+	vmCert(e, "vm-1")
+	h.up, h.down = 0, 0
+	e.must(e.j.VM("vm-1", "test-amd64"))
+	if len(images.fetched) != 1 {
+		t.Errorf("fetched %v for two VMs of one build", images.fetched)
+	}
+	if h.up != esp || h.down != 1<<20+esp {
+		t.Errorf("the second VM: %d up and %d down", h.up, h.down)
+	}
+	if got := esptest.Read(t, h.volumes["vm-1.raw"], "/provision/client.pem"); got != "cert of vm-1\n" {
+		t.Errorf("vm-1 has %q", got)
+	}
+	if got := esptest.Read(t, h.volumes["vm-0.raw"], "/provision/client.pem"); got != "cert\n" {
+		t.Errorf("vm-0 has %q after vm-1 was made", got)
+	}
+	f, err := os.Open(h.volumes[base])
+	e.must(err)
+	defer f.Close()
+	fs, err := fat32.Read(file.New(f, true), esp, 1<<20, 512)
+	e.must(err)
+	if _, err := fs.ReadFile("/provision/client.pem"); err == nil {
+		t.Error("the base has a certificate")
+	}
+
+	// A later build takes the earlier one's place, and nothing else's
+	for _, other := range []string{"disk-image-test-amd64.1.base.part", "disk-image-test-amd64.old.base", "disk-image-test-amd64.1.raw", "disk-image-test-arm64.1.base", "disk-image-test-amd64.1.1.base"} {
+		h.put(other, nil)
+	}
+	h.put("disk-image-test-amd64.3.base.part", []byte("half an upload"))
+	images.build = 1
+	vmCert(e, "vm-2")
+	e.must(e.j.VM("vm-2", "test-amd64"))
+	if len(images.fetched) != 2 || h.volumes["disk-image-test-amd64.3.base"] == "" {
+		t.Errorf("fetched %v, volumes %v", images.fetched, h.volumes)
+	}
+	if got := esptest.Read(t, h.volumes["vm-2.raw"], "/provision/client.pem"); got != "cert of vm-2\n" {
+		t.Errorf("vm-2 has %q", got)
+	}
+	for _, gone := range []string{base, "disk-image-test-amd64.3.base.part"} {
+		if _, ok := h.volumes[gone]; ok {
+			t.Errorf("%s is still there", gone)
+		}
+	}
+	if len(h.volumes) != 9 || !e.logged(`^removed disk-image-test-amd64\.2\.base from the fake hypervisor$`) {
+		t.Errorf("volumes %v, log %q", slices.Sorted(maps.Keys(h.volumes)), e.log)
+	}
+}
+
 func TestVMChecksBeforeFetching(t *testing.T) {
 	e, h, images := vmSetup(t)
 	h.exists = true
@@ -194,14 +326,20 @@ func TestVMChecksBeforeFetching(t *testing.T) {
 }
 
 func TestVMCleansUp(t *testing.T) {
-	for _, stage := range []string{"upload", "define"} {
+	// What breaks before the base is whole leaves nothing, what breaks after
+	// leaves the base and no disk
+	const base = "disk-image-test-amd64.2.base"
+	for stage, left := range map[string]int{"upload": 0, "clone " + base: 0, "clone vm-0.raw": 1, "esp": 1, "define": 1} {
 		e, h, _ := vmSetup(t)
 		h.failStage = stage
 		if err := e.j.VM("vm-0", "test-amd64"); err == nil {
 			t.Errorf("%s: no error", stage)
 		}
-		if len(h.volumes) != 0 {
+		if _, ok := h.volumes[base]; len(h.volumes) != left || ok != (left == 1) {
 			t.Errorf("%s: left %v", stage, h.volumes)
+		}
+		if tmp, _ := os.ReadDir(e.j.S.Tmp); len(tmp) != 0 {
+			t.Errorf("%s: left %d files in %s", stage, len(tmp), e.j.S.Tmp)
 		}
 	}
 	e, h, _ := vmSetup(t)

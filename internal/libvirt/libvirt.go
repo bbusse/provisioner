@@ -95,7 +95,12 @@ func (c *Client) Exists(domain, volume string) (bool, error) {
 	} else if !is(err, golibvirt.ErrNoDomain) {
 		return false, err
 	}
-	if _, err := c.l.StorageVolLookupByName(c.pool, volume); err == nil {
+	return c.Volume(volume)
+}
+
+// Volume tells whether the pool has a volume called name
+func (c *Client) Volume(name string) (bool, error) {
+	if _, err := c.l.StorageVolLookupByName(c.pool, name); err == nil {
 		return true, nil
 	} else if !is(err, golibvirt.ErrNoStorageVol) {
 		return false, err
@@ -103,11 +108,27 @@ func (c *Client) Exists(domain, volume string) (bool, error) {
 	return false, nil
 }
 
+// Volumes lists the pool's volumes by name
+func (c *Client) Volumes() ([]string, error) {
+	vols, _, err := c.l.StoragePoolListAllVolumes(c.pool, 1, 0)
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, len(vols))
+	for i, v := range vols {
+		names[i] = v.Name
+	}
+	return names, nil
+}
+
+func volumeXML(name string, size uint64) string {
+	return fmt.Sprintf("<volume><name>%s</name><capacity unit='bytes'>%d</capacity><target><format type='raw'/></target></volume>", name, size)
+}
+
 // Upload creates the raw volume name of size bytes from r and returns its
 // path on the host
 func (c *Client) Upload(name string, r io.Reader, size int64) (string, error) {
-	xml := fmt.Sprintf("<volume><name>%s</name><capacity unit='bytes'>%d</capacity><target><format type='raw'/></target></volume>", name, size)
-	vol, err := c.l.StorageVolCreateXML(c.pool, xml, 0)
+	vol, err := c.l.StorageVolCreateXML(c.pool, volumeXML(name, uint64(size)), 0)
 	if err != nil {
 		return "", err
 	}
@@ -115,6 +136,43 @@ func (c *Client) Upload(name string, r io.Reader, size int64) (string, error) {
 		return "", err
 	}
 	return c.l.StorageVolGetPath(vol)
+}
+
+// Clone creates the raw volume to as a copy of the volume from and returns
+// its path on the host, which copies by itself, nothing of it comes here
+func (c *Client) Clone(from, to string) (string, error) {
+	src, err := c.l.StorageVolLookupByName(c.pool, from)
+	if err != nil {
+		return "", err
+	}
+	_, size, _, err := c.l.StorageVolGetInfo(src)
+	if err != nil {
+		return "", err
+	}
+	vol, err := c.l.StorageVolCreateXMLFrom(c.pool, volumeXML(to, size), src, 0)
+	if err != nil {
+		return "", err
+	}
+	return c.l.StorageVolGetPath(vol)
+}
+
+// ReadVolume writes length bytes of the volume name, from offset on, to w
+func (c *Client) ReadVolume(name string, w io.Writer, offset, length int64) error {
+	vol, err := c.l.StorageVolLookupByName(c.pool, name)
+	if err != nil {
+		return err
+	}
+	return c.l.StorageVolDownload(vol, w, uint64(offset), uint64(length), 0)
+}
+
+// WriteVolume replaces length bytes of the volume name, from offset on, with
+// what r has
+func (c *Client) WriteVolume(name string, r io.Reader, offset, length int64) error {
+	vol, err := c.l.StorageVolLookupByName(c.pool, name)
+	if err != nil {
+		return err
+	}
+	return c.l.StorageVolUpload(vol, r, uint64(offset), uint64(length), 0)
 }
 
 // DeleteVolume removes the volume name, if there is one

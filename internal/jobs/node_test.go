@@ -69,7 +69,8 @@ func TestNode(t *testing.T) {
 	}
 
 	e.must(e.j.NodeDelete("node-0", ""))
-	if len(h.volumes) != 0 || h.defined != "" {
+	// The image's base stays for the next node
+	if _, ok := h.volumes["node-0.raw"]; ok || len(h.volumes) != 1 || h.defined != "" {
 		t.Errorf("left volumes %v, domain %q", h.volumes, h.defined)
 	}
 	for _, p := range []string{e.j.Store.CertDir("node-0"), e.j.Store.PlainPath("node-0"), e.j.Store.SealedPath("node-0")} {
