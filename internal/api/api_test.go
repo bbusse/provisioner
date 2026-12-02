@@ -58,6 +58,7 @@ func TestAPI(t *testing.T) {
 	os.WriteFile(caPath, []byte(issuer.PEM()), 0o600)
 	serverCert, serverKey := leaf(t, issuer, "provisioner", x509.ExtKeyUsageServerAuth, dir)
 	adminCert, adminKey := leaf(t, issuer, "admin-test", x509.ExtKeyUsageClientAuth, dir)
+	nodesCert, nodesKey := leaf(t, issuer, "nodes-test", x509.ExtKeyUsageClientAuth, dir)
 	devCert, devKey := leaf(t, issuer, "dev9", x509.ExtKeyUsageClientAuth, dir)
 	strangerCert, strangerKey := leaf(t, catest.NewCA("other", time.Now().Add(time.Hour)), "admin-test2", x509.ExtKeyUsageClientAuth, dir)
 
@@ -67,6 +68,7 @@ func TestAPI(t *testing.T) {
 		CertsDir: filepath.Join(dir, "data", "certs"), PlainDir: filepath.Join(dir, "data", "plain"),
 		DevicesDir: filepath.Join(dir, "data", "devices"),
 		TLSCert:    serverCert, TLSKey: serverKey, ClientCA: caPath, Admins: []string{"admin-test"},
+		NodeClients: map[string]string{"nodes-test": "mine"},
 		Hypervisors: map[string]settings.Hypervisor{"host-a": {Addr: "a.example:16514", Driver: "bhyve"}},
 	}
 	newJobs := func(s *settings.Settings, log func(string, ...any)) *jobs.Jobs {
@@ -179,12 +181,53 @@ func TestAPI(t *testing.T) {
 		t.Errorf("made node-1 on a hypervisor that is not there: %v", err)
 	}
 
+	// A node client has the nodes API for its cluster and nothing else, and
+	// removes only what is its own
+	nodeClient, _ := client.NewClient(ts.URL, nodesCert, nodesKey, caPath)
+	if nodes, err := nodeClient.Nodes(""); err != nil || len(nodes) != 1 || nodes[0].Name != "node-9" {
+		t.Errorf("a node client's nodes %+v: %v", nodes, err)
+	}
+	if nodes, err := nodeClient.Nodes("mine"); err != nil || len(nodes) != 1 {
+		t.Errorf("a node client's nodes of its cluster %+v: %v", nodes, err)
+	}
+	if _, err := nodeClient.Nodes("example"); err == nil || !strings.Contains(err.Error(), "only has the nodes of cluster mine") {
+		t.Errorf("a node client listed another cluster: %v", err)
+	}
+	if n, err := nodeClient.Node("node-9"); err != nil || n.Cluster != "mine" {
+		t.Errorf("a node client's node-9 %+v: %v", n, err)
+	}
+	if _, err := nodeClient.Node("node-0"); !errors.Is(err, client.ErrNotFound) {
+		t.Errorf("a node client saw another cluster's node-0: %v", err)
+	}
+	theirs := client.NodeRequest{NodeSpec: client.NodeSpec{Cluster: "example", Hypervisor: "host-a", Template: "small", Image: "test"}}
+	if err := nodeClient.CreateNode("node-3", theirs); err == nil || !strings.Contains(err.Error(), "only has the nodes of cluster mine") {
+		t.Errorf("a node client made a node of another cluster: %v", err)
+	}
+	theirs.Cluster = "mine"
+	if err := nodeClient.CreateNode("node-3", theirs); err == nil || strings.Contains(err.Error(), "only has the nodes") {
+		t.Errorf("a node client's node of its own cluster, which is not there: %v", err)
+	}
+	for _, name := range []string{"node-0", "node-9"} {
+		if err := nodeClient.DeleteNode(name); err == nil || errors.Is(err, client.ErrNotFound) {
+			t.Errorf("a node client deleted %s, which it did not make: %v", name, err)
+		}
+	}
+	if len(removed) != 1 {
+		t.Fatalf("a node client's deletes removed something: %v", removed)
+	}
+	for _, call := range [][2]string{{"POST", "/v1/signer"}, {"GET", "/v1/devices"}, {"POST", "/v1/seal"}, {"POST", "/v1/devices/dev/open"}} {
+		resp = Response{}
+		if err := nodeClient.Do(call[0], call[1], nil, &resp); err != nil || resp.Error != "not an admin" {
+			t.Errorf("a node client's %s %s: %v %+v", call[0], call[1], err, resp)
+		}
+	}
+
 	dev, _ := client.NewClient(ts.URL, devCert, devKey, caPath)
 	resp = Response{}
 	if err := dev.Do("POST", "/v1/signer", nil, &resp); err != nil || resp.Error != "not an admin" {
 		t.Errorf("a device certificate: %v %+v", err, resp)
 	}
-	if _, err := dev.Nodes(""); err == nil || err.Error() != "not an admin" {
+	if _, err := dev.Nodes(""); err == nil || err.Error() != "neither an admin nor a node client" {
 		t.Errorf("a device certificate lists nodes: %v", err)
 	}
 	stranger, _ := client.NewClient(ts.URL, strangerCert, strangerKey, caPath)

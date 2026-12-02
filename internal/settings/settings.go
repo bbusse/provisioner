@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -30,6 +31,7 @@ type Settings struct {
 	TLSKey       string
 	ClientCA     string
 	Admins       []string
+	NodeClients  map[string]string
 	VMSource     string
 	GitHubToken  string
 	Libvirt      string
@@ -62,6 +64,20 @@ func hypervisors(entries []string) (map[string]Hypervisor, error) {
 			return nil, fmt.Errorf("PROVISIONER_HYPERVISORS: not NAME=DRIVER+tls://HOST:PORT/system: %s", e)
 		}
 		out[name] = Hypervisor{Addr: u.Host, Driver: driver}
+	}
+	return out, nil
+}
+
+// nodeClients reads CN=CLUSTER entries: Client certificates that may call
+// the nodes API and nothing else, each for the nodes of one cluster
+func nodeClients(entries, admins []string) (map[string]string, error) {
+	out := map[string]string{}
+	for _, e := range entries {
+		cn, cluster, _ := strings.Cut(e, "=")
+		if cn == "" || cluster == "" || out[cn] != "" || slices.Contains(admins, cn) {
+			return nil, fmt.Errorf("PROVISIONER_NODE_CLIENTS: not CN=CLUSTER, there twice, or an admin: %s", e)
+		}
+		out[cn] = cluster
 	}
 	return out, nil
 }
@@ -170,6 +186,11 @@ func Load() (*Settings, error) {
 	if err != nil {
 		return nil, err
 	}
+	admins := env.List("PROVISIONER_ADMINS")
+	clients, err := nodeClients(env.List("PROVISIONER_NODE_CLIENTS"), admins)
+	if err != nil {
+		return nil, err
+	}
 	return &Settings{
 		CA:           env.Get("PROVISIONER_CA", ""),
 		Env:          env,
@@ -189,7 +210,8 @@ func Load() (*Settings, error) {
 		TLSCert:      env.Get("PROVISIONER_TLS_CERT", ""),
 		TLSKey:       env.Get("PROVISIONER_TLS_KEY", ""),
 		ClientCA:     env.Get("PROVISIONER_CLIENT_CA", ""),
-		Admins:       env.List("PROVISIONER_ADMINS"),
+		Admins:       admins,
+		NodeClients:  clients,
 		VMSource:     env.Get("PROVISIONER_VM_SOURCE", "https://github.com/bbusse/gentoo-build/actions"),
 		GitHubToken:  env.Get("PROVISIONER_GITHUB_TOKEN_FILE", "/config/github.token"),
 		Libvirt:      env.Get("PROVISIONER_LIBVIRT", "sohae.e2m:16514"),

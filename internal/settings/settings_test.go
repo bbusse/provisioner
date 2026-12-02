@@ -17,3 +17,15 @@ func TestHypervisors(t *testing.T) {
 		}
 	}
 }
+
+func TestNodeClients(t *testing.T) {
+	got, err := nodeClients([]string{"nodes-a=a", "nodes-b=b"}, []string{"admin"})
+	if want := map[string]string{"nodes-a": "a", "nodes-b": "b"}; err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("%+v: %v", got, err)
+	}
+	for _, bad := range [][]string{{"nodes-a"}, {"=a"}, {"nodes-a="}, {"nodes-a=a", "nodes-a=b"}, {"admin=a"}} {
+		if _, err := nodeClients(bad, []string{"admin"}); err == nil {
+			t.Errorf("took %v", bad)
+		}
+	}
+}
