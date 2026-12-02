@@ -42,6 +42,9 @@ const usage = `usage: provisioner serve
        provisioner k8s export DEVICE
        provisioner k8s deploy DEVICE HOST
        provisioner vm NAME -image IMAGE
+       provisioner node NAME -cluster CLUSTER -on HYPERVISOR -template TEMPLATE -image IMAGE
+       provisioner node NAME -rm
+       provisioner nodes [CLUSTER]
        provisioner seal [NAME...]
        provisioner open NAME
        provisioner devices
@@ -158,6 +161,24 @@ func parse(cmd string, args []string) (call, error) {
 		}
 		return call{"POST", "/v1/devices/" + name + "/vm", map[string]string{"image": image},
 			func(j *jobs.Jobs) error { return j.VM(name, image) }}, nil
+	case "node":
+		if len(args) < 2 {
+			return call{}, bad
+		}
+		name := args[0]
+		if len(args) == 2 && args[1] == "-rm" {
+			return call{"DELETE", "/v1/nodes/" + name, nil, func(j *jobs.Jobs) error { return j.NodeDelete(name) }}, nil
+		}
+		var req client.NodeRequest
+		fs := flag.NewFlagSet("node", flag.ContinueOnError)
+		fs.StringVar(&req.Cluster, "cluster", "", "")
+		fs.StringVar(&req.Hypervisor, "on", "", "")
+		fs.StringVar(&req.Template, "template", "", "")
+		fs.StringVar(&req.Image, "image", "", "")
+		if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 {
+			return call{}, bad
+		}
+		return call{"POST", "/v1/nodes/" + name, req, func(j *jobs.Jobs) error { return j.NodeCreate(name, req) }}, nil
 	case "seal":
 		names := args
 		return call{"POST", "/v1/seal", map[string]any{"names": names}, func(j *jobs.Jobs) error { return j.Seal(names) }}, nil
@@ -242,6 +263,28 @@ func main() {
 		return
 	}
 
+	if args[0] == "nodes" {
+		cluster := ""
+		if len(args) > 1 {
+			cluster = args[1]
+		}
+		var nodes []client.Node
+		var err error
+		if url == "" {
+			nodes, err = localJobs().Nodes(cluster)
+		} else {
+			nodes, err = newClient(url).Nodes(cluster)
+		}
+		if err != nil {
+			die("%v", err)
+		}
+		for _, n := range nodes {
+			fmt.Printf("%-24s %-8s cluster=%s on=%s template=%s image=%s created=%s\n",
+				n.Name, n.State, n.Cluster, n.Hypervisor, n.Template, n.Image, n.Created.Format(time.RFC3339))
+		}
+		return
+	}
+
 	// export and deploy hand out the cluster's keys, which the API never
 	// does, so they always run here
 	if args[0] == "k8s" && len(args) == 3 && args[1] == "export" {
@@ -287,7 +330,7 @@ func main() {
 		return
 	}
 	remote := newClient(url)
-	if args[0] == "vm" {
+	if args[0] == "vm" || args[0] == "node" {
 		remote.HTTP.Timeout = 0
 	}
 	var resp api.Response

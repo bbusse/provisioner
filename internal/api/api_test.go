@@ -2,6 +2,7 @@ package api
 
 import (
 	"crypto/x509"
+	"errors"
 	"io"
 	"log"
 	"net/http"
@@ -16,9 +17,19 @@ import (
 	"github.com/bbusse/provisioner/internal/ca"
 	"github.com/bbusse/provisioner/internal/ca/catest"
 	"github.com/bbusse/provisioner/internal/jobs"
+	"github.com/bbusse/provisioner/internal/libvirt"
 	"github.com/bbusse/provisioner/internal/settings"
 	"github.com/bbusse/provisioner/internal/store"
 )
+
+// hypervisor has one node and nothing else
+type hypervisor struct{ jobs.Hypervisor }
+
+func (hypervisor) Domains() ([]libvirt.Domain, error) {
+	return []libvirt.Domain{{Name: "node-0", Running: true, Meta: map[string]string{"cluster": "example", "created": "2026-01-02T03:04:05Z"}}}, nil
+}
+func (hypervisor) Exists(domain, volume string) (bool, error) { return false, nil }
+func (hypervisor) Close() error                               { return nil }
 
 func leaf(t *testing.T, c *catest.CA, cn string, usage x509.ExtKeyUsage, dir string) (string, string) {
 	t.Helper()
@@ -46,10 +57,12 @@ func TestAPI(t *testing.T) {
 		CertsDir: filepath.Join(dir, "data", "certs"), PlainDir: filepath.Join(dir, "data", "plain"),
 		DevicesDir: filepath.Join(dir, "data", "devices"),
 		TLSCert:    serverCert, TLSKey: serverKey, ClientCA: caPath, Admins: []string{"admin-test"},
+		Hypervisors: map[string]settings.Hypervisor{"host-a": {Addr: "a.example:16514", Driver: "bhyve"}},
 	}
 	newJobs := func(s *settings.Settings, log func(string, ...any)) *jobs.Jobs {
 		j := jobs.New(s, log)
 		j.Backend = func() (ca.Backend, error) { return fake, nil }
+		j.Hypervisor = func(addr, uri string) (jobs.Hypervisor, error) { return hypervisor{}, nil }
 		return j
 	}
 	server := &Server{Settings: s, NewJobs: newJobs, Logger: log.New(io.Discard, "", 0)}
@@ -106,10 +119,34 @@ func TestAPI(t *testing.T) {
 		t.Errorf("GET on a job: %v %v", err, raw.Status)
 	}
 
+	nodes, err := admin.Nodes("example")
+	if err != nil || len(nodes) != 1 || nodes[0].Name != "node-0" || nodes[0].Hypervisor != "host-a" ||
+		nodes[0].State != client.NodeRunning || nodes[0].Created.Year() != 2026 {
+		t.Errorf("nodes %+v: %v", nodes, err)
+	}
+	if nodes, err := admin.Nodes("other"); err != nil || nodes == nil || len(nodes) != 0 {
+		t.Errorf("nodes of another cluster %+v: %v", nodes, err)
+	}
+	if n, err := admin.Node("node-0"); err != nil || n.Cluster != "example" {
+		t.Errorf("node-0 %+v: %v", n, err)
+	}
+	if _, err := admin.Node("node-1"); !errors.Is(err, client.ErrNotFound) {
+		t.Errorf("node-1: %v", err)
+	}
+	if err := admin.DeleteNode("node-1"); !errors.Is(err, client.ErrNotFound) {
+		t.Errorf("deleted node-1: %v", err)
+	}
+	if err := admin.CreateNode("node-1", client.NodeRequest{Cluster: "example", Hypervisor: "host-b", Template: "small", Image: "test"}); err == nil || !strings.Contains(err.Error(), "host-b") {
+		t.Errorf("made node-1 on a hypervisor that is not there: %v", err)
+	}
+
 	dev, _ := client.NewClient(ts.URL, devCert, devKey, caPath)
 	resp = Response{}
 	if err := dev.Do("POST", "/v1/signer", nil, &resp); err != nil || resp.Error != "not an admin" {
 		t.Errorf("a device certificate: %v %+v", err, resp)
+	}
+	if _, err := dev.Nodes(""); err == nil || err.Error() != "not an admin" {
+		t.Errorf("a device certificate lists nodes: %v", err)
 	}
 	stranger, _ := client.NewClient(ts.URL, strangerCert, strangerKey, caPath)
 	if err := stranger.Do("GET", "/v1/devices", nil, &devices); err == nil {

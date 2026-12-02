@@ -1,0 +1,194 @@
+package jobs
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"sort"
+	"time"
+
+	"github.com/bbusse/provisioner/client"
+	"github.com/bbusse/provisioner/internal/libvirt"
+	"github.com/bbusse/provisioner/internal/store"
+)
+
+var ErrNotFound = client.ErrNotFound
+
+// A node is a device with a VM that this made: Its domain carries metadata
+// and certs/NAME/node marks its files. Only what carries one of the two is
+// ever removed
+func (j *Jobs) nodeMarker(name string) string {
+	return filepath.Join(j.Store.CertDir(name), "node")
+}
+
+// eachHypervisor calls do with every hypervisor and fails when one does not
+// answer: Without it a node there looks deleted, or a name looks free
+func (j *Jobs) eachHypervisor(do func(name string, h Hypervisor) error) error {
+	if len(j.S.Hypervisors) == 0 {
+		return errors.New("no hypervisors, set PROVISIONER_HYPERVISORS")
+	}
+	for _, name := range slices.Sorted(maps.Keys(j.S.Hypervisors)) {
+		hv := j.S.Hypervisors[name]
+		h, err := j.Hypervisor(hv.Addr, libvirt.URI(hv.Driver))
+		if err != nil {
+			return fmt.Errorf("hypervisor %s: %w", name, err)
+		}
+		err = do(name, h)
+		h.Close()
+		if err != nil {
+			return fmt.Errorf("hypervisor %s: %w", name, err)
+		}
+	}
+	return nil
+}
+
+// Nodes lists the nodes of cluster, of every cluster when it is empty
+func (j *Jobs) Nodes(cluster string) ([]client.Node, error) {
+	nodes := []client.Node{}
+	err := j.eachHypervisor(func(on string, h Hypervisor) error {
+		domains, err := h.Domains()
+		if err != nil {
+			return err
+		}
+		for _, d := range domains {
+			if cluster != "" && d.Meta["cluster"] != cluster {
+				continue
+			}
+			n := client.Node{Name: d.Name, State: client.NodeStopped}
+			n.Cluster, n.Hypervisor, n.Template, n.Image = d.Meta["cluster"], on, d.Meta["template"], d.Meta["image"]
+			n.Created, _ = time.Parse(time.RFC3339, d.Meta["created"])
+			if d.Running {
+				n.State = client.NodeRunning
+			}
+			nodes = append(nodes, n)
+		}
+		return nil
+	})
+	sort.Slice(nodes, func(a, b int) bool { return nodes[a].Name < nodes[b].Name })
+	return nodes, err
+}
+
+func (j *Jobs) Node(name string) (*client.Node, error) {
+	nodes, err := j.Nodes("")
+	if err != nil {
+		return nil, err
+	}
+	for _, n := range nodes {
+		if n.Name == name {
+			return &n, nil
+		}
+	}
+	return nil, fmt.Errorf("node %s: %w", name, ErrNotFound)
+}
+
+// NodeCreate makes the device name as a client of the cluster, seals its
+// device file where it is served from, and then makes and starts its VM
+// A node that is there already with the same request is left alone, what an
+// earlier try left behind is taken up again
+func (j *Jobs) NodeCreate(name string, req client.NodeRequest) error {
+	if err := checkDevice(name); err != nil {
+		return err
+	}
+	for what, v := range map[string]string{"cluster": req.Cluster, "template": req.Template, "image": req.Image} {
+		if store.CheckName(v) != nil {
+			return fmt.Errorf("not a %s name: %q", what, v)
+		}
+	}
+	hv, ok := j.S.Hypervisors[req.Hypervisor]
+	if !ok {
+		return fmt.Errorf("no hypervisor %q in PROVISIONER_HYPERVISORS", req.Hypervisor)
+	}
+	switch n, err := j.Node(name); {
+	case err == nil:
+		if n.NodeRequest != req {
+			return fmt.Errorf("node %s exists on %s with cluster %s, template %s and image %s", name, n.Hypervisor, n.Cluster, n.Template, n.Image)
+		}
+		j.Log("node %s is on %s already", name, n.Hypervisor)
+		return nil
+	case !errors.Is(err, ErrNotFound):
+		return err
+	}
+
+	marker := j.nodeMarker(name)
+	if !store.Exists(marker) {
+		for _, p := range []string{j.Store.CertDir(name), j.Store.PlainPath(name), j.Store.SealedPath(name)} {
+			if _, err := os.Stat(p); err == nil {
+				return fmt.Errorf("%s is a device already, %s exists", name, p)
+			}
+		}
+		if err := store.PrivateDir(j.S.CertsDir, j.Store.CertDir(name)); err != nil {
+			return err
+		}
+		if err := store.WriteFile(marker, []byte(req.Hypervisor+"\n"), 0o600); err != nil {
+			return err
+		}
+	}
+	if !store.Exists(j.Store.SealedPath(name)) {
+		if err := os.Remove(j.Store.PlainPath(name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		if err := j.Config(ConfigOptions{Name: name, K8s: req.Cluster + ":client", NoWG: true}); err != nil {
+			return err
+		}
+	}
+	return j.vm(name, req.Image, req.Template, hv.Addr, map[string]string{
+		"cluster": req.Cluster, "template": req.Template, "image": req.Image,
+		"created": time.Now().UTC().Format(time.RFC3339),
+	})
+}
+
+// NodeDelete removes the node's VM and disk from whichever hypervisor has
+// them, then its device file and certificate. It answers ErrNotFound once
+// nothing of the node is left
+func (j *Jobs) NodeDelete(name string) error {
+	if err := checkDevice(name); err != nil {
+		return err
+	}
+	marked := store.Exists(j.nodeMarker(name))
+	volume := name + ".raw"
+	found := marked
+	err := j.eachHypervisor(func(on string, h Hypervisor) error {
+		exists, err := h.Exists(name, volume)
+		if err != nil || !exists {
+			return err
+		}
+		if !marked {
+			domains, err := h.Domains()
+			if err != nil {
+				return err
+			}
+			if !slices.ContainsFunc(domains, func(d libvirt.Domain) bool { return d.Name == name }) {
+				return fmt.Errorf("%s is not a node", name)
+			}
+		}
+		if err := h.Remove(name, volume); err != nil {
+			return err
+		}
+		j.Log("removed %s from %s", name, on)
+		found = true
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if !found {
+		return fmt.Errorf("node %s: %w", name, ErrNotFound)
+	}
+	if !marked {
+		return nil
+	}
+	for _, p := range []string{j.Store.SealedPath(name), j.Store.PlainPath(name)} {
+		if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	if err := os.RemoveAll(j.Store.CertDir(name)); err != nil {
+		return err
+	}
+	j.Log("removed the device file and certificate of %s", name)
+	return nil
+}

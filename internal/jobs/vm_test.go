@@ -11,6 +11,7 @@ import (
 
 	"github.com/bbusse/provisioner/internal/artifact"
 	"github.com/bbusse/provisioner/internal/esp/esptest"
+	"github.com/bbusse/provisioner/internal/libvirt"
 	"github.com/diskfs/go-diskfs/partition/gpt"
 )
 
@@ -22,6 +23,7 @@ type fakeHypervisor struct {
 	defined   string
 	started   string
 	uri       string
+	addr      string
 }
 
 func (h *fakeHypervisor) Exists(domain, volume string) (bool, error) {
@@ -65,6 +67,23 @@ func (h *fakeHypervisor) Start(domain string) error {
 	return nil
 }
 
+func (h *fakeHypervisor) Domains() ([]libvirt.Domain, error) {
+	if h.defined == "" {
+		return nil, nil
+	}
+	d, err := libvirt.ParseDomain(h.defined)
+	if d == nil {
+		return nil, err
+	}
+	d.Running = h.started == d.Name
+	return []libvirt.Domain{*d}, nil
+}
+
+func (h *fakeHypervisor) Remove(domain, volume string) error {
+	h.defined, h.started = "", ""
+	return h.DeleteVolume(volume)
+}
+
 func (h *fakeHypervisor) Close() error   { return nil }
 func (h *fakeHypervisor) String() string { return "the fake hypervisor" }
 
@@ -96,8 +115,8 @@ func vmSetup(t *testing.T) (*env, *fakeHypervisor, *fakeImages) {
 	e.j.S.Tmp = t.TempDir()
 	h := &fakeHypervisor{t: t, volumes: map[string]string{}}
 	images := &fakeImages{t: t}
-	e.j.Hypervisor = func(uri string) (Hypervisor, error) {
-		h.uri = uri
+	e.j.Hypervisor = func(addr, uri string) (Hypervisor, error) {
+		h.addr, h.uri = addr, uri
 		return h, nil
 	}
 	e.j.Images = func() (Images, error) { return images, nil }

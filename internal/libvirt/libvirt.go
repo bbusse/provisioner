@@ -2,11 +2,15 @@ package libvirt
 
 import (
 	"crypto/tls"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
 	golibvirt "github.com/digitalocean/go-libvirt"
@@ -141,4 +145,104 @@ func (c *Client) Start(domain string) error {
 		return err
 	}
 	return c.l.DomainCreate(dom)
+}
+
+const namespace = "https://github.com/bbusse/provisioner"
+
+// Domain is a domain that carries provisioner metadata
+type Domain struct {
+	Name    string
+	Running bool
+	Meta    map[string]string
+}
+
+// WithMetadata puts meta into a domain definition, as the attributes of one
+// element in the provisioner's namespace
+func WithMetadata(def string, meta map[string]string) (string, error) {
+	i := strings.LastIndex(def, "</domain>")
+	if i < 0 || strings.Contains(def, "<metadata") {
+		return "", errors.New("no </domain> to put the metadata before, or <metadata> is there already")
+	}
+	var b strings.Builder
+	b.WriteString(def[:i])
+	fmt.Fprintf(&b, "<metadata><provisioner:node xmlns:provisioner='%s'", namespace)
+	for _, k := range slices.Sorted(maps.Keys(meta)) {
+		fmt.Fprintf(&b, " %s=\"", k)
+		xml.EscapeText(&b, []byte(meta[k]))
+		b.WriteString("\"")
+	}
+	b.WriteString("/></metadata>\n")
+	b.WriteString(def[i:])
+	return b.String(), nil
+}
+
+// ParseDomain reads a domain's XML, nil when it carries no provisioner metadata
+func ParseDomain(desc string) (*Domain, error) {
+	var d struct {
+		Name string `xml:"name"`
+		Node *struct {
+			XMLName xml.Name
+			Attrs   []xml.Attr `xml:",any,attr"`
+		} `xml:"metadata>node"`
+	}
+	if err := xml.Unmarshal([]byte(desc), &d); err != nil {
+		return nil, err
+	}
+	if d.Node == nil || d.Node.XMLName.Space != namespace {
+		return nil, nil
+	}
+	meta := map[string]string{}
+	for _, a := range d.Node.Attrs {
+		if a.Name.Space == "" {
+			meta[a.Name.Local] = a.Value
+		}
+	}
+	return &Domain{Name: d.Name, Meta: meta}, nil
+}
+
+// Domains lists the domains that carry provisioner metadata, running or not
+func (c *Client) Domains() ([]Domain, error) {
+	doms, _, err := c.l.ConnectListAllDomains(1, 0)
+	if err != nil {
+		return nil, err
+	}
+	var out []Domain
+	for _, dom := range doms {
+		desc, err := c.l.DomainGetXMLDesc(dom, 0)
+		if is(err, golibvirt.ErrNoDomain) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		d, err := ParseDomain(desc)
+		if err != nil {
+			return nil, fmt.Errorf("domain %s: %w", dom.Name, err)
+		}
+		if d != nil {
+			d.Running = dom.ID >= 0
+			out = append(out, *d)
+		}
+	}
+	return out, nil
+}
+
+// Remove stops and undefines domain and deletes volume, whatever of them is there
+func (c *Client) Remove(domain, volume string) error {
+	dom, err := c.l.DomainLookupByName(domain)
+	if err == nil {
+		if err := c.l.DomainDestroy(dom); err != nil && !is(err, golibvirt.ErrOperationInvalid) {
+			return err
+		}
+		// A domain with UEFI variables is only undefined with the flag, and
+		// not every driver takes it
+		if c.l.DomainUndefineFlags(dom, golibvirt.DomainUndefineNvram) != nil {
+			if err := c.l.DomainUndefine(dom); err != nil {
+				return err
+			}
+		}
+	} else if !is(err, golibvirt.ErrNoDomain) {
+		return err
+	}
+	return c.DeleteVolume(volume)
 }

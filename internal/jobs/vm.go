@@ -24,6 +24,8 @@ type Hypervisor interface {
 	DeleteVolume(volume string) error
 	Define(xml string) error
 	Start(domain string) error
+	Domains() ([]libvirt.Domain, error)
+	Remove(domain, volume string) error
 	Close() error
 	String() string
 }
@@ -34,15 +36,15 @@ type Images interface {
 	Fetch(a *artifact.Artifact, dir string) (string, error)
 }
 
-func (j *Jobs) openHypervisor(uri string) (Hypervisor, error) {
-	if filepath.IsAbs(j.S.Libvirt) {
-		return libvirt.Open(j.S.Libvirt, uri, j.S.LibvirtPool, nil)
+func (j *Jobs) openHypervisor(addr, uri string) (Hypervisor, error) {
+	if filepath.IsAbs(addr) {
+		return libvirt.Open(addr, uri, j.S.LibvirtPool, nil)
 	}
 	cfg, err := mtls.ClientConfig(j.S.LibvirtCert, j.S.LibvirtKey, j.S.LibvirtCA)
 	if err != nil {
 		return nil, fmt.Errorf("libvirt: %w", err)
 	}
-	return libvirt.Open(j.S.Libvirt, uri, j.S.LibvirtPool, cfg)
+	return libvirt.Open(addr, uri, j.S.LibvirtPool, cfg)
 }
 
 var reDomainType = regexp.MustCompile(`<domain\s[^>]*type=['"]([a-z]+)['"]`)
@@ -59,6 +61,12 @@ func (j *Jobs) openImages() (Images, error) {
 // on its ESP into the hypervisor's pool as NAME.raw, defines the domain
 // from the template libvirt/NAME.xml and starts it
 func (j *Jobs) VM(name, image string) error {
+	return j.vm(name, image, name, j.S.Libvirt, nil)
+}
+
+// vm makes name's VM on the libvirtd at addr from the template
+// libvirt/FROM.xml, a node's carries meta
+func (j *Jobs) vm(name, image, from, addr string, meta map[string]string) error {
 	if err := checkDevice(name); err != nil {
 		return err
 	}
@@ -77,21 +85,27 @@ func (j *Jobs) VM(name, image string) error {
 		}
 		files[dest] = data
 	}
-	text, err := os.ReadFile(filepath.Join(j.S.LibvirtDir, name+".xml"))
+	text, err := os.ReadFile(filepath.Join(j.S.LibvirtDir, from+".xml"))
 	if err != nil {
-		return fmt.Errorf("no domain template for %s: %w", name, err)
+		return fmt.Errorf("no domain template for %s: %w", from, err)
 	}
-	tmpl, err := template.New(name).Option("missingkey=error").Parse(string(text))
+	def := string(text)
+	if meta != nil {
+		if def, err = libvirt.WithMetadata(def, meta); err != nil {
+			return fmt.Errorf("the domain template for %s: %w", from, err)
+		}
+	}
+	tmpl, err := template.New(from).Option("missingkey=error").Parse(def)
 	if err != nil {
 		return err
 	}
 	// The domain type picks the libvirt driver, bhyve on FreeBSD, kvm on Linux
 	m := reDomainType.FindSubmatch(text)
 	if m == nil {
-		return fmt.Errorf("the domain template for %s has no <domain type>", name)
+		return fmt.Errorf("the domain template for %s has no <domain type>", from)
 	}
 
-	h, err := j.Hypervisor(libvirt.URI(string(m[1])))
+	h, err := j.Hypervisor(addr, libvirt.URI(string(m[1])))
 	if err != nil {
 		return err
 	}

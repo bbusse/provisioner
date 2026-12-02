@@ -2,6 +2,8 @@ package settings
 
 import (
 	"bufio"
+	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -36,7 +38,32 @@ type Settings struct {
 	LibvirtCA    string
 	LibvirtPool  string
 	LibvirtDir   string
+	Hypervisors  map[string]Hypervisor
 	Tmp          string
+}
+
+// Hypervisor is a libvirtd nodes run on, at its TLS address with its driver
+type Hypervisor struct {
+	Addr   string
+	Driver string
+}
+
+// hypervisors reads NAME=DRIVER+tls://HOST:PORT/system entries
+func hypervisors(entries []string) (map[string]Hypervisor, error) {
+	out := map[string]Hypervisor{}
+	for _, e := range entries {
+		name, uri, _ := strings.Cut(e, "=")
+		u, err := url.Parse(uri)
+		if err != nil {
+			u = &url.URL{}
+		}
+		driver, transport, _ := strings.Cut(u.Scheme, "+")
+		if name == "" || driver == "" || transport != "tls" || u.Port() == "" {
+			return nil, fmt.Errorf("PROVISIONER_HYPERVISORS: not NAME=DRIVER+tls://HOST:PORT/system: %s", e)
+		}
+		out[name] = Hypervisor{Addr: u.Host, Driver: driver}
+	}
+	return out, nil
 }
 
 func readEnvFile(path string, env Env) error {
@@ -139,6 +166,10 @@ func Load() (*Settings, error) {
 	}
 	data := env.Get("PROVISIONER_DATA", ".")
 	certs := env.Get("CFG_PROVISION_CERTS", filepath.Join(data, "certs"))
+	hosts, err := hypervisors(env.List("PROVISIONER_HYPERVISORS"))
+	if err != nil {
+		return nil, err
+	}
 	return &Settings{
 		CA:           env.Get("PROVISIONER_CA", ""),
 		Env:          env,
@@ -167,6 +198,7 @@ func Load() (*Settings, error) {
 		LibvirtCA:    env.Get("PROVISIONER_LIBVIRT_CA", "/config/ca.pem"),
 		LibvirtPool:  env.Get("PROVISIONER_LIBVIRT_POOL", "default"),
 		LibvirtDir:   filepath.Join(data, "libvirt"),
+		Hypervisors:  hosts,
 		Tmp:          env.Get("PROVISIONER_TMP", os.TempDir()),
 	}, nil
 }

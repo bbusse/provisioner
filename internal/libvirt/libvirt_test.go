@@ -6,6 +6,8 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -78,5 +80,33 @@ func TestDialer(t *testing.T) {
 	if conn, err := (dialer{"localhost:" + port, cfg}).Dial(); err == nil {
 		conn.Close()
 		t.Error("dialed a server whose certificate is for another name")
+	}
+}
+
+func TestMetadata(t *testing.T) {
+	def := "<domain type='bhyve'>\n  <name>vm-0</name>\n</domain>\n"
+	meta := map[string]string{"cluster": "example", "image": `a<"b">&'c'`}
+	out, err := WithMetadata(def, meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(out, "</metadata>\n</domain>\n") {
+		t.Errorf("defined %s", out)
+	}
+	d, err := ParseDomain(out)
+	if err != nil || d == nil || d.Name != "vm-0" || !reflect.DeepEqual(d.Meta, meta) {
+		t.Errorf("parsed %+v: %v", d, err)
+	}
+	if _, err := WithMetadata(out, meta); err == nil {
+		t.Error("put metadata into a definition that has it")
+	}
+	for _, other := range []string{
+		def,
+		"<domain><name>vm-0</name><metadata><other:node xmlns:other='https://example.com' cluster='example'/></metadata></domain>",
+		"<domain><name>vm-0</name><metadata><node cluster='example'/></metadata></domain>",
+	} {
+		if d, err := ParseDomain(other); err != nil || d != nil {
+			t.Errorf("%s parsed to %+v: %v", other, d, err)
+		}
 	}
 }

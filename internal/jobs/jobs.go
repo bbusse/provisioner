@@ -22,7 +22,7 @@ type Jobs struct {
 	Store      *store.Store
 	Log        func(format string, args ...any)
 	Backend    func() (ca.Backend, error)
-	Hypervisor func(uri string) (Hypervisor, error)
+	Hypervisor func(addr, uri string) (Hypervisor, error)
 	Images     func() (Images, error)
 	backend    ca.Backend
 }

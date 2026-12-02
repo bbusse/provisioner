@@ -107,6 +107,18 @@ func (s *Server) Handler() http.Handler {
 		}
 		return j.Flux(r.PathValue("name"), req.URL)
 	}))
+	mux.HandleFunc("GET /v1/nodes", s.admin(s.nodes))
+	mux.HandleFunc("GET /v1/nodes/{name}", s.admin(s.nodes))
+	mux.HandleFunc("POST /v1/nodes/{name}", s.job(func(j *jobs.Jobs, r *http.Request, body []byte) error {
+		var req client.NodeRequest
+		if err := decode(body, &req); err != nil {
+			return err
+		}
+		return j.NodeCreate(r.PathValue("name"), req)
+	}))
+	mux.HandleFunc("DELETE /v1/nodes/{name}", s.job(func(j *jobs.Jobs, r *http.Request, _ []byte) error {
+		return j.NodeDelete(r.PathValue("name"))
+	}))
 	mux.HandleFunc("POST /v1/seal", s.job(func(j *jobs.Jobs, r *http.Request, body []byte) error {
 		var req struct {
 			Names []string `json:"names"`
@@ -131,6 +143,19 @@ func decode(body []byte, v any) error {
 		return badRequest{fmt.Errorf("bad request: %w", err)}
 	}
 	return nil
+}
+
+func status(err error) int {
+	var bad badRequest
+	switch {
+	case err == nil:
+		return http.StatusOK
+	case errors.As(err, &bad):
+		return http.StatusBadRequest
+	case errors.Is(err, jobs.ErrNotFound):
+		return http.StatusNotFound
+	}
+	return http.StatusUnprocessableEntity
 }
 
 func reply(w http.ResponseWriter, status int, v any) {
@@ -167,21 +192,33 @@ func (s *Server) job(run func(*jobs.Jobs, *http.Request, []byte) error) http.Han
 		started := time.Now()
 		err = run(j, r, body)
 		s.mu.Unlock()
-		status := http.StatusOK
 		if err != nil {
 			resp.Error = err.Error()
-			status = http.StatusUnprocessableEntity
-			var bad badRequest
-			if errors.As(err, &bad) {
-				status = http.StatusBadRequest
-			}
 		}
-		s.Logger.Printf("%s %s %s: %d in %s", mtls.ClientCN(r), r.Method, r.URL.Path, status, time.Since(started).Round(time.Millisecond))
-		reply(w, status, resp)
+		s.Logger.Printf("%s %s %s: %d in %s", mtls.ClientCN(r), r.Method, r.URL.Path, status(err), time.Since(started).Round(time.Millisecond))
+		reply(w, status(err), resp)
 	})
 }
 
 func (s *Server) devices(w http.ResponseWriter, r *http.Request) {
 	st := &store.Store{Certs: s.Settings.CertsDir, Plain: s.Settings.PlainDir, Devices: s.Settings.DevicesDir}
 	reply(w, http.StatusOK, st.List())
+}
+
+// nodes answers without the jobs' lock: It only reads the hypervisors, and
+// making a node holds the lock for minutes
+func (s *Server) nodes(w http.ResponseWriter, r *http.Request) {
+	j := s.NewJobs(s.Settings, func(string, ...any) {})
+	var out any
+	var err error
+	if name := r.PathValue("name"); name != "" {
+		out, err = j.Node(name)
+	} else {
+		out, err = j.Nodes(r.URL.Query().Get("cluster"))
+	}
+	if err != nil {
+		reply(w, status(err), Response{Error: err.Error()})
+		return
+	}
+	reply(w, http.StatusOK, out)
 }
