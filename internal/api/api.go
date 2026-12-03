@@ -88,6 +88,15 @@ func (s *Server) Handler() http.Handler {
 		}
 		return j.VM(r.PathValue("name"), req.Image)
 	}))
+	mux.HandleFunc("POST /v1/hypervisors/{name}/base", s.job(func(j *jobs.Jobs, r *http.Request, body []byte) error {
+		var req struct {
+			Image string `json:"image"`
+		}
+		if err := decode(body, &req); err != nil {
+			return err
+		}
+		return j.Base(req.Image, r.PathValue("name"))
+	}))
 	mux.HandleFunc("POST /v1/devices/{name}/open", s.job(func(j *jobs.Jobs, r *http.Request, _ []byte) error {
 		return j.Open(r.PathValue("name"))
 	}))

@@ -18,6 +18,7 @@ import (
 	"github.com/bbusse/provisioner/internal/artifact"
 	"github.com/bbusse/provisioner/internal/esp/esptest"
 	"github.com/bbusse/provisioner/internal/libvirt"
+	"github.com/bbusse/provisioner/internal/settings"
 	"github.com/diskfs/go-diskfs/backend/file"
 	"github.com/diskfs/go-diskfs/filesystem/fat32"
 	"github.com/diskfs/go-diskfs/partition/gpt"
@@ -405,6 +406,32 @@ func TestVMFetchesOnTheHypervisor(t *testing.T) {
 	e.j.SSH = func(string, string) error { t.Error("ran a script"); return nil }
 	if err := e.j.VM("vm-0", "test-amd64"); err == nil || !strings.Contains(err.Error(), "no directory") {
 		t.Errorf("fetched into a pool that is no directory: %v", err)
+	}
+}
+
+// A base that was put on a hypervisor ahead of time is the one its VMs are
+// copies of, so none of them fetches the image
+func TestBase(t *testing.T) {
+	e, h, images := vmSetup(t)
+	e.j.S.Hypervisors = map[string]settings.Hypervisor{"host-a": {Addr: "a.example:16514", Driver: "bhyve"}}
+	e.j.S.Libvirt = "a.example:16514"
+	for range 2 {
+		e.must(e.j.Base("test-amd64", "host-a"))
+	}
+	if h.volumes["disk-image-test-amd64.2.base"] == "" || len(h.volumes) != 1 || len(images.fetched) != 1 {
+		t.Errorf("volumes %v, fetched %v", h.volumes, images.fetched)
+	}
+	if h.addr != "a.example:16514" || h.uri != "bhyve:///system" || !e.logged(`^the fake hypervisor has disk-image-test-amd64\.2\.base$`) {
+		t.Errorf("connected to %s %s, log %q", h.addr, h.uri, e.log)
+	}
+	e.must(e.j.VM("vm-0", "test-amd64"))
+	if len(images.fetched) != 1 || h.volumes["vm-0.raw"] == "" {
+		t.Errorf("a VM after its base: fetched %v, volumes %v", images.fetched, h.volumes)
+	}
+	for image, on := range map[string]string{"test-amd64": "host-b", "../test": "host-a", "missing": "host-a"} {
+		if err := e.j.Base(image, on); err == nil {
+			t.Errorf("put %q on %q", image, on)
+		}
 	}
 }
 

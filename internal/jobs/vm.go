@@ -17,6 +17,7 @@ import (
 	"github.com/bbusse/provisioner/internal/esp"
 	"github.com/bbusse/provisioner/internal/libvirt"
 	"github.com/bbusse/provisioner/internal/mtls"
+	"github.com/bbusse/provisioner/internal/store"
 )
 
 // Hypervisor is where vm defines and starts a device's VM
@@ -160,6 +161,37 @@ func (j *Jobs) vm(name, image, from, addr string, meta map[string]string) error 
 		return fmt.Errorf("defined %s on %s, but could not start it: %w", name, h, err)
 	}
 	j.Log("%s runs on %s", name, h)
+	return nil
+}
+
+// Base puts the latest build of a disk image on a hypervisor ahead of the
+// first VM of it, which then does not wait for the image to get there
+func (j *Jobs) Base(image, hypervisor string) error {
+	if store.CheckName(image) != nil {
+		return fmt.Errorf("not an image name: %q", image)
+	}
+	hv, ok := j.S.Hypervisors[hypervisor]
+	if !ok {
+		return fmt.Errorf("no hypervisor %q in PROVISIONER_HYPERVISORS", hypervisor)
+	}
+	h, err := j.Hypervisor(hv.Addr, libvirt.URI(hv.Driver))
+	if err != nil {
+		return err
+	}
+	defer h.Close()
+	images, err := j.Images()
+	if err != nil {
+		return err
+	}
+	a, err := images.Latest("disk-image-" + image)
+	if err != nil {
+		return err
+	}
+	base, err := j.base(h, images, a, j.S.LibvirtSSH[hv.Addr])
+	if err != nil {
+		return err
+	}
+	j.Log("%s has %s", h, base)
 	return nil
 }
 

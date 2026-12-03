@@ -43,6 +43,7 @@ const usage = `usage: provisioner api
        provisioner k8s export DEVICE
        provisioner k8s deploy DEVICE HOST
        provisioner vm NAME -image IMAGE
+       provisioner base IMAGE -on HYPERVISOR
        provisioner node NAME -cluster CLUSTER -on HYPERVISOR -template TEMPLATE -image IMAGE [-owner OWNER] [-taint KEY[=VALUE]:EFFECT]...
        provisioner node NAME -rm [-owner OWNER]
        provisioner nodes [CLUSTER]
@@ -162,6 +163,19 @@ func parse(cmd string, args []string) (call, error) {
 		}
 		return call{"POST", "/v1/devices/" + name + "/vm", map[string]string{"image": image},
 			func(j *jobs.Jobs) error { return j.VM(name, image) }}, nil
+	case "base":
+		if len(args) < 1 {
+			return call{}, bad
+		}
+		image := args[0]
+		var on string
+		fs := flag.NewFlagSet("base", flag.ContinueOnError)
+		fs.StringVar(&on, "on", "", "")
+		if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 || on == "" {
+			return call{}, bad
+		}
+		return call{"POST", "/v1/hypervisors/" + on + "/base", map[string]string{"image": image},
+			func(j *jobs.Jobs) error { return j.Base(image, on) }}, nil
 	case "node":
 		if len(args) < 2 {
 			return call{}, bad
@@ -340,7 +354,7 @@ func main() {
 		return
 	}
 	remote := newClient(url)
-	if args[0] == "vm" || args[0] == "node" {
+	if args[0] == "vm" || args[0] == "base" || args[0] == "node" {
 		remote.HTTP.Timeout = 0
 	}
 	var resp api.Response
