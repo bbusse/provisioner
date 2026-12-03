@@ -1,11 +1,14 @@
 package jobs
 
 import (
+	"archive/zip"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
+	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -31,6 +34,23 @@ type fakeHypervisor struct {
 	started  string
 	uri      string
 	addr     string
+	// Where its pool is a directory
+	dir string
+}
+
+func (h *fakeHypervisor) Dir() (string, error) {
+	if h.dir == "" {
+		return "", errors.New("the storage pool is no directory")
+	}
+	return h.dir, nil
+}
+
+func (h *fakeHypervisor) Refresh() error {
+	entries, err := os.ReadDir(h.dir)
+	for _, e := range entries {
+		h.volumes[e.Name()] = filepath.Join(h.dir, e.Name())
+	}
+	return err
 }
 
 func (h *fakeHypervisor) Exists(domain, volume string) (bool, error) {
@@ -149,6 +169,32 @@ type fakeImages struct {
 	fetched []string
 	// A later build of the image has a higher one
 	build int64
+	// The files in the zip that Link is of, and how often it was asked for
+	files, linked int
+}
+
+func (f *fakeImages) Link(a *artifact.Artifact) (string, error) {
+	f.linked++
+	dir := f.t.TempDir()
+	raw, err := os.ReadFile(esptest.Image(f.t, dir, gpt.EFISystemPartition))
+	if err != nil {
+		return "", err
+	}
+	p := filepath.Join(dir, a.Name+".zip")
+	out, err := os.Create(p)
+	if err != nil {
+		return "", err
+	}
+	defer out.Close()
+	z := zip.NewWriter(out)
+	for i := range f.files {
+		w, err := z.Create(fmt.Sprintf("test-amd64.%d.raw", i))
+		if err != nil {
+			return "", err
+		}
+		w.Write(raw)
+	}
+	return (&url.URL{Scheme: "file", Path: p}).String(), z.Close()
 }
 
 func (f *fakeImages) Latest(name string) (*artifact.Artifact, error) {
@@ -173,7 +219,7 @@ func vmSetup(t *testing.T) (*env, *fakeHypervisor, *fakeImages) {
 	e.j.S.LibvirtDir = filepath.Join(e.dir, "libvirt")
 	e.j.S.Tmp = t.TempDir()
 	h := &fakeHypervisor{t: t, volumes: map[string]string{}}
-	images := &fakeImages{t: t}
+	images := &fakeImages{t: t, files: 1}
 	e.j.Hypervisor = func(addr, uri string) (Hypervisor, error) {
 		h.addr, h.uri = addr, uri
 		return h, nil
@@ -296,6 +342,69 @@ func TestVMBase(t *testing.T) {
 	}
 	if len(h.volumes) != 10 || !e.logged(`^removed disk-image-test-amd64\.2\.base from the fake hypervisor$`) {
 		t.Errorf("volumes %v, log %q", slices.Sorted(maps.Keys(h.volumes)), e.log)
+	}
+}
+
+// Where ssh reaches the hypervisor, it fetches and unpacks the image by
+// itself. All that goes there from here is a link, and a VM's ESP
+func TestVMFetchesOnTheHypervisor(t *testing.T) {
+	for _, tool := range []string{"sh", "unzip", "awk", "dd"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skip(err)
+		}
+	}
+	const base, esp = "disk-image-test-amd64.2.base", 80 << 20
+	e, h, images := vmSetup(t)
+	h.dir = filepath.Join(t.TempDir(), "it's a pool")
+	e.must(os.Mkdir(h.dir, 0o700))
+	e.j.S.Libvirt = "hypervisor.example:16514"
+	e.j.S.LibvirtSSH = map[string]string{e.j.S.Libvirt: "ssh://hypervisor.example:2222"}
+	var dests []string
+	e.j.SSH = func(dest, script string) error {
+		dests = append(dests, dest)
+		cmd := exec.Command("sh", "-s")
+		cmd.Stdin = strings.NewReader(script)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("%w: %s", err, out)
+		}
+		return nil
+	}
+
+	images.files = 2
+	if err := e.j.VM("vm-0", "test-amd64"); err == nil || !strings.Contains(err.Error(), "2 files") {
+		t.Errorf("made a VM of a zip with two files: %v", err)
+	}
+	if left, _ := os.ReadDir(h.dir); len(left) != 0 || len(h.volumes) != 0 {
+		t.Errorf("a try that failed left %d files, volumes %v", len(left), h.volumes)
+	}
+
+	images.files = 1
+	e.must(e.j.VM("vm-0", "test-amd64"))
+	if h.volumes[base] != filepath.Join(h.dir, base) || len(h.volumes) != 2 {
+		t.Errorf("volumes %v", h.volumes)
+	}
+	if left, _ := os.ReadDir(h.dir); len(left) != 1 {
+		t.Errorf("left %d files in the pool, want only the base", len(left))
+	}
+	if len(images.fetched) != 0 || images.linked != 2 || h.up != esp {
+		t.Errorf("fetched %v, %d links, %d bytes up", images.fetched, images.linked, h.up)
+	}
+	if !slices.Equal(dests, []string{"ssh://hypervisor.example:2222", "ssh://hypervisor.example:2222"}) {
+		t.Errorf("ran on %v", dests)
+	}
+	if got := esptest.Read(t, h.volumes["vm-0.raw"], "/provision/client.pem"); got != "cert\n" {
+		t.Errorf("vm-0 has %q", got)
+	}
+	if !e.logged(`^the fake hypervisor fetched disk-image-test-amd64\.2\.base by itself$`) {
+		t.Errorf("log %q", e.log)
+	}
+
+	// A pool that is no directory has no place to fetch to
+	e, h, _ = vmSetup(t)
+	e.j.S.LibvirtSSH = map[string]string{"": "ssh://hypervisor.example"}
+	e.j.SSH = func(string, string) error { t.Error("ran a script"); return nil }
+	if err := e.j.VM("vm-0", "test-amd64"); err == nil || !strings.Contains(err.Error(), "no directory") {
+		t.Errorf("fetched into a pool that is no directory: %v", err)
 	}
 }
 

@@ -16,6 +16,18 @@ import (
 	"github.com/bbusse/provisioner/internal/mtls"
 )
 
+func TestPoolDir(t *testing.T) {
+	got, err := poolDir("<pool type='dir'><name>default</name><target><path>/var/lib/libvirt/images</path></target></pool>")
+	if err != nil || got != "/var/lib/libvirt/images" {
+		t.Errorf("%q: %v", got, err)
+	}
+	for _, bad := range []string{"<pool type='zfs'><target><path>/dev/zvol/tank</path></target></pool>", "<pool type='dir'><target/></pool>", "no pool"} {
+		if got, err := poolDir(bad); err == nil {
+			t.Errorf("took %s as %q", bad, got)
+		}
+	}
+}
+
 func TestURI(t *testing.T) {
 	for typ, want := range map[string]string{"bhyve": "bhyve:///system", "kvm": "qemu:///system", "qemu": "qemu:///system"} {
 		if got := URI(typ); got != want {

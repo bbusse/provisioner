@@ -83,6 +83,33 @@ func TestParse(t *testing.T) {
 	}
 }
 
+func TestLink(t *testing.T) {
+	followed := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/signed":
+			followed = true
+		case r.Header.Get("Authorization") != "Bearer token":
+			http.Error(w, "Requires authentication", http.StatusUnauthorized)
+		case r.URL.Path == "/zip":
+			http.Redirect(w, r, "/signed?sig=1", http.StatusFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	s := &Source{API: srv.URL, Token: "token", Client: srv.Client()}
+	got, err := s.Link(&Artifact{URL: srv.URL + "/zip"})
+	if err != nil || got != srv.URL+"/signed?sig=1" || followed {
+		t.Errorf("link %q, followed it: %v, %v", got, followed, err)
+	}
+	if _, err := s.Link(&Artifact{URL: srv.URL + "/plain"}); err == nil || !strings.Contains(err.Error(), "200") {
+		t.Errorf("took an answer that is no redirect: %v", err)
+	}
+	s.Token = "wrong"
+	if _, err := s.Link(&Artifact{URL: srv.URL + "/zip"}); err == nil || !strings.Contains(err.Error(), "401") {
+		t.Errorf("linked with a wrong token: %v", err)
+	}
+}
+
 func TestLatestAndFetch(t *testing.T) {
 	disk := make([]byte, 3*block+100)
 	copy(disk, "GPT head")

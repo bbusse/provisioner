@@ -18,6 +18,19 @@ func TestHypervisors(t *testing.T) {
 	}
 }
 
+func TestLibvirtSSH(t *testing.T) {
+	got, err := libvirtSSH([]string{"a.example:16514=ssh://root@a.example:2222", "[2001:db8::1]:16514=b"})
+	want := map[string]string{"a.example:16514": "ssh://root@a.example:2222", "[2001:db8::1]:16514": "b"}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("%+v: %v", got, err)
+	}
+	for _, bad := range []string{"a.example:16514", "=a", "a.example:16514="} {
+		if _, err := libvirtSSH([]string{bad}); err == nil {
+			t.Errorf("took %s", bad)
+		}
+	}
+}
+
 func TestNodeClients(t *testing.T) {
 	got, err := nodeClients([]string{"nodes-a=a", "nodes-b=b"}, []string{"admin"})
 	if want := map[string]string{"nodes-a": "a", "nodes-b": "b"}; err != nil || !reflect.DeepEqual(got, want) {

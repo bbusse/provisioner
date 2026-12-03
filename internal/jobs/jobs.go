@@ -24,6 +24,7 @@ type Jobs struct {
 	Backend    func() (ca.Backend, error)
 	Hypervisor func(addr, uri string) (Hypervisor, error)
 	Images     func() (Images, error)
+	SSH        func(dest, script string) error
 	backend    ca.Backend
 }
 
@@ -38,6 +39,7 @@ func New(s *settings.Settings, log func(string, ...any)) *Jobs {
 	}
 	j.Hypervisor = j.openHypervisor
 	j.Images = j.openImages
+	j.SSH = runSSH
 	return j
 }
 

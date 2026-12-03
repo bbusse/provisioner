@@ -55,13 +55,21 @@ func Parse(source, token string) (*Source, error) {
 	}, nil
 }
 
-func (s *Source) get(rawURL string) (*http.Response, error) {
+func (s *Source) request(rawURL string) (*http.Request, error) {
 	req, err := http.NewRequest(http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("Authorization", "Bearer "+s.Token)
+	return req, nil
+}
+
+func (s *Source) get(rawURL string) (*http.Response, error) {
+	req, err := s.request(rawURL)
+	if err != nil {
+		return nil, err
+	}
 	resp, err := s.Client.Do(req)
 	if err != nil {
 		return nil, err
@@ -97,6 +105,27 @@ func (s *Source) Latest(name string) (*Artifact, error) {
 		return nil, fmt.Errorf("%s has no artifact %s", s.API, name)
 	}
 	return latest, nil
+}
+
+// Link is where a downloads from without the token. GitHub signs it for
+// about a minute, so it is for whoever fetches a right away
+func (s *Source) Link(a *Artifact) (string, error) {
+	req, err := s.request(a.URL)
+	if err != nil {
+		return "", err
+	}
+	c := *s.Client
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := c.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	to, err := resp.Location()
+	if resp.StatusCode != http.StatusFound || err != nil {
+		return "", fmt.Errorf("%s: %s, not the redirect to the download", a.URL, resp.Status)
+	}
+	return to.String(), nil
 }
 
 // Fetch downloads a to dir and unpacks the one file in it, whose path it

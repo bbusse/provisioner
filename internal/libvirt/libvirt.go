@@ -121,6 +121,35 @@ func (c *Client) Volumes() ([]string, error) {
 	return names, nil
 }
 
+// poolDir is the directory of a pool whose volumes are files in one
+func poolDir(desc string) (string, error) {
+	var p struct {
+		Type string `xml:"type,attr"`
+		Path string `xml:"target>path"`
+	}
+	if err := xml.Unmarshal([]byte(desc), &p); err != nil {
+		return "", err
+	}
+	if p.Type != "dir" || !filepath.IsAbs(p.Path) {
+		return "", fmt.Errorf("the storage pool is of type %q at %q, not a directory", p.Type, p.Path)
+	}
+	return p.Path, nil
+}
+
+// Dir is the directory the pool's volumes are files in
+func (c *Client) Dir() (string, error) {
+	desc, err := c.l.StoragePoolGetXMLDesc(c.pool, 0)
+	if err != nil {
+		return "", err
+	}
+	return poolDir(desc)
+}
+
+// Refresh has the pool find the files that were put into its directory
+func (c *Client) Refresh() error {
+	return c.l.StoragePoolRefresh(c.pool, 0)
+}
+
 // volumeXML is a raw volume of size bytes with nothing of it allocated.
 // Without the allocation libvirt takes it to be the capacity and zeroes the
 // whole file first. Where the filesystem has no fallocate, ZFS, it does that

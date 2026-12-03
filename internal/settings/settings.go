@@ -39,6 +39,7 @@ type Settings struct {
 	LibvirtKey   string
 	LibvirtCA    string
 	LibvirtPool  string
+	LibvirtSSH   map[string]string
 	LibvirtDir   string
 	Hypervisors  map[string]Hypervisor
 	Tmp          string
@@ -64,6 +65,20 @@ func hypervisors(entries []string) (map[string]Hypervisor, error) {
 			return nil, fmt.Errorf("PROVISIONER_HYPERVISORS: not NAME=DRIVER+tls://HOST:PORT/system: %s", e)
 		}
 		out[name] = Hypervisor{Addr: u.Host, Driver: driver}
+	}
+	return out, nil
+}
+
+// libvirtSSH reads HOST:PORT=DESTINATION entries: Where ssh reaches the host
+// of the libvirtd at HOST:PORT, which then fetches disk images by itself
+func libvirtSSH(entries []string) (map[string]string, error) {
+	out := map[string]string{}
+	for _, e := range entries {
+		addr, dest, _ := strings.Cut(e, "=")
+		if addr == "" || dest == "" {
+			return nil, fmt.Errorf("PROVISIONER_LIBVIRT_SSH: not HOST:PORT=DESTINATION: %s", e)
+		}
+		out[addr] = dest
 	}
 	return out, nil
 }
@@ -186,6 +201,10 @@ func Load() (*Settings, error) {
 	if err != nil {
 		return nil, err
 	}
+	ssh, err := libvirtSSH(env.List("PROVISIONER_LIBVIRT_SSH"))
+	if err != nil {
+		return nil, err
+	}
 	admins := env.List("PROVISIONER_ADMINS")
 	clients, err := nodeClients(env.List("PROVISIONER_NODE_CLIENTS"), admins)
 	if err != nil {
@@ -219,6 +238,7 @@ func Load() (*Settings, error) {
 		LibvirtKey:   env.Get("PROVISIONER_LIBVIRT_KEY", "/config/libvirt.key"),
 		LibvirtCA:    env.Get("PROVISIONER_LIBVIRT_CA", "/config/ca.pem"),
 		LibvirtPool:  env.Get("PROVISIONER_LIBVIRT_POOL", "default"),
+		LibvirtSSH:   ssh,
 		LibvirtDir:   filepath.Join(data, "libvirt"),
 		Hypervisors:  hosts,
 		Tmp:          env.Get("PROVISIONER_TMP", os.TempDir()),
