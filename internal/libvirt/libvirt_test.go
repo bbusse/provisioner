@@ -3,6 +3,7 @@ package libvirt
 import (
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/xml"
 	"net"
 	"os"
 	"path/filepath"
@@ -108,5 +109,19 @@ func TestMetadata(t *testing.T) {
 		if d, err := ParseDomain(other); err != nil || d != nil {
 			t.Errorf("%s parsed to %+v: %v", other, d, err)
 		}
+	}
+}
+
+func TestVolumeXML(t *testing.T) {
+	var v struct {
+		Name       string  `xml:"name"`
+		Capacity   uint64  `xml:"capacity"`
+		Allocation *uint64 `xml:"allocation"`
+	}
+	if err := xml.Unmarshal([]byte(volumeXML("disk.raw", 1<<30)), &v); err != nil {
+		t.Fatal(err)
+	}
+	if v.Name != "disk.raw" || v.Capacity != 1<<30 || v.Allocation == nil || *v.Allocation != 0 {
+		t.Errorf("%+v: a volume has to say that nothing of it is allocated", v)
 	}
 }

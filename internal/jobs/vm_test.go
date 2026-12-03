@@ -276,7 +276,7 @@ func TestVMBase(t *testing.T) {
 	}
 
 	// A later build takes the earlier one's place, and nothing else's
-	for _, other := range []string{"disk-image-test-amd64.1.base.part", "disk-image-test-amd64.old.base", "disk-image-test-amd64.1.raw", "disk-image-test-arm64.1.base", "disk-image-test-amd64.1.1.base"} {
+	for _, other := range []string{"disk-image-test-amd64.1.base.part", "disk-image-test-amd64.old.base", "disk-image-test-amd64.1.raw", "disk-image-test-arm64.1.base", "disk-image-test-amd64.1.1.base", "disk-image-test-amd64..base"} {
 		h.put(other, nil)
 	}
 	h.put("disk-image-test-amd64.3.base.part", []byte("half an upload"))
@@ -294,7 +294,7 @@ func TestVMBase(t *testing.T) {
 			t.Errorf("%s is still there", gone)
 		}
 	}
-	if len(h.volumes) != 9 || !e.logged(`^removed disk-image-test-amd64\.2\.base from the fake hypervisor$`) {
+	if len(h.volumes) != 10 || !e.logged(`^removed disk-image-test-amd64\.2\.base from the fake hypervisor$`) {
 		t.Errorf("volumes %v, log %q", slices.Sorted(maps.Keys(h.volumes)), e.log)
 	}
 }

@@ -121,8 +121,13 @@ func (c *Client) Volumes() ([]string, error) {
 	return names, nil
 }
 
+// volumeXML is a raw volume of size bytes with nothing of it allocated.
+// Without the allocation libvirt takes it to be the capacity and zeroes the
+// whole file first. Where the filesystem has no fallocate, ZFS, it does that
+// through one mapping of the file's length, which takes as much memory as
+// the volume is big and has taken a host down
 func volumeXML(name string, size uint64) string {
-	return fmt.Sprintf("<volume><name>%s</name><capacity unit='bytes'>%d</capacity><target><format type='raw'/></target></volume>", name, size)
+	return fmt.Sprintf("<volume><name>%s</name><capacity unit='bytes'>%d</capacity><allocation unit='bytes'>0</allocation><target><format type='raw'/></target></volume>", name, size)
 }
 
 // Upload creates the raw volume name of size bytes from r and returns its

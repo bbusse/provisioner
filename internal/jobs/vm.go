@@ -195,25 +195,31 @@ func (j *Jobs) base(h Hypervisor, images Images, a *artifact.Artifact) (string, 
 	if err == nil {
 		_, err = h.Clone(part, base)
 	}
-	if derr := h.DeleteVolume(part); derr != nil {
-		j.Log("could not remove %s from %s: %v", part, h, derr)
+	// base was not there before, so what is there of it now is this try's
+	for _, v := range map[bool][]string{true: {part}, false: {part, base}}[err == nil] {
+		if derr := h.DeleteVolume(v); derr != nil {
+			j.Log("could not remove %s from %s: %v", v, h, derr)
+		}
 	}
 	if err != nil {
 		return "", err
 	}
 	j.Log("uploaded %s to %s as %s", filepath.Base(raw), h, base)
 
+	// The base is there, so what goes wrong from here on is only logged
 	volumes, err := h.Volumes()
 	if err != nil {
-		return "", err
+		j.Log("could not list the volumes of %s: %v", h, err)
 	}
 	for _, v := range volumes {
-		id, isBase := strings.CutSuffix(strings.TrimPrefix(v, a.Name+"."), ".base")
-		if v == base || !isBase || !strings.HasPrefix(v, a.Name+".") || strings.Trim(id, "0123456789") != "" {
+		rest, ours := strings.CutPrefix(v, a.Name+".")
+		id, isBase := strings.CutSuffix(rest, ".base")
+		if v == base || !ours || !isBase || id == "" || strings.Trim(id, "0123456789") != "" {
 			continue
 		}
 		if err := h.DeleteVolume(v); err != nil {
-			return "", err
+			j.Log("could not remove %s from %s: %v", v, h, err)
+			continue
 		}
 		j.Log("removed %s from %s", v, h)
 	}
