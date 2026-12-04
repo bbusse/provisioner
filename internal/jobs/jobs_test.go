@@ -392,7 +392,7 @@ func TestConfig(t *testing.T) {
 	}
 	requests = len(e.fake.Requests)
 	e.j.S.NTP = []string{"time.example.org x"}
-	if err := e.j.Config(ConfigOptions{Name: "untimed", NoWG: true}); err == nil || !strings.Contains(err.Error(), "PROVISIONER_NTP") {
+	if err := e.j.Config(ConfigOptions{Name: "untimed", NoWG: true}); err == nil || !strings.Contains(err.Error(), "PROVISIONER_NTP_SERVERS") {
 		t.Errorf("not a host: %v", err)
 	}
 	if _, err := os.Stat(e.j.Store.PlainPath("untimed")); err == nil || len(e.fake.Requests) != requests {

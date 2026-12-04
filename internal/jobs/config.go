@@ -79,7 +79,7 @@ func (j *Jobs) Config(o ConfigOptions) error {
 		return err
 	}
 	if err := devicefile.CheckNTP(j.S.NTP); err != nil {
-		return fmt.Errorf("PROVISIONER_NTP: %v", err)
+		return fmt.Errorf("PROVISIONER_NTP_SERVERS: %v", err)
 	}
 
 	if err := j.deviceCert(name); err != nil {

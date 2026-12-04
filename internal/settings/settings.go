@@ -224,7 +224,7 @@ func Load() (*Settings, error) {
 		K8sCADays:    env.Number("K8S_CA_DAYS", 3650),
 		CertsDir:     certs,
 		RootHash:     env.Get("ROOT_PASSWORD_HASH_FILE", filepath.Join(certs, "root.hash")),
-		NTP:          env.List("PROVISIONER_NTP"),
+		NTP:          env.List("PROVISIONER_NTP_SERVERS"),
 		PlainDir:     env.Get("CFG_PROVISION_PLAIN", filepath.Join(data, "plain")),
 		DevicesDir:   env.Get("CFG_PROVISION_DEVICES", filepath.Join(data, "devices")),
 		Listen:       env.Get("PROVISIONER_LISTEN", ":8444"),
