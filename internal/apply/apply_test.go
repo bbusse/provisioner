@@ -87,3 +87,35 @@ DNS=192.0.2.53
 		t.Errorf("calls %q", data)
 	}
 }
+
+func TestNTPServersGoToTimesyncd(t *testing.T) {
+	bin := t.TempDir()
+	calls := filepath.Join(bin, "calls")
+	os.WriteFile(filepath.Join(bin, "systemctl"), []byte("#!/bin/sh\necho systemctl \"$@\" >>"+calls+"\n"), 0o755)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	chown = func(string, int, int) error { return nil }
+	t.Cleanup(func() { chown = os.Chown })
+
+	a := &Applier{Root: t.TempDir(), Stdout: io.Discard, Stderr: io.Discard}
+	if !a.Apply(&devicefile.Config{NTP: []string{"2001:db8::123", "time.example.org"}}, "") {
+		t.Fatal("apply failed")
+	}
+	path := a.path("/etc/systemd/timesyncd.conf.d/provision.conf")
+	if data, _ := os.ReadFile(path); string(data) != "[Time]\nNTP=2001:db8::123 time.example.org\n" {
+		t.Errorf("drop-in %q", data)
+	}
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o644 {
+		t.Errorf("%v %v", info, err)
+	}
+	if data, _ := os.ReadFile(calls); string(data) != "systemctl try-restart systemd-timesyncd\n" {
+		t.Errorf("calls %q", data)
+	}
+
+	a = &Applier{Root: t.TempDir(), Stdout: io.Discard, Stderr: io.Discard}
+	if !a.Apply(&devicefile.Config{}, "") {
+		t.Fatal("apply failed")
+	}
+	if _, err := os.Stat(a.path("/etc/systemd/timesyncd.conf.d")); err == nil {
+		t.Error("a file without servers wrote a drop-in")
+	}
+}

@@ -146,6 +146,12 @@ func mergeKeys(path string, keys []string, uid, gid int) error {
 }
 
 func (a *Applier) Apply(c *devicefile.Config, imageUser string) bool {
+	if freeBSD {
+		if parts := systemdParts(c, imageUser); len(parts) > 0 {
+			a.fail("FreeBSD has no systemd for %s", strings.Join(parts, ", "))
+			return false
+		}
+	}
 	userName := imageUser
 	if c.User != "" {
 		userName = a.renameUser(imageUser, c.User)
@@ -167,6 +173,9 @@ func (a *Applier) Apply(c *devicefile.Config, imageUser string) bool {
 	}
 	if len(network) > 0 {
 		a.networkd(network)
+	}
+	if len(c.NTP) > 0 {
+		a.ntp(c.NTP)
 	}
 	if c.K8s != nil {
 		a.k8s(c.K8s)
@@ -318,6 +327,14 @@ func busy(uid string) bool {
 }
 
 func (a *Applier) hostname(name string) {
+	if freeBSD {
+		if !a.run("sysrc", "hostname="+name) || !a.run("hostname", name) {
+			a.fail("could not set hostname %s", name)
+			return
+		}
+		a.say("hostname %s", name)
+		return
+	}
 	previous := output("uname", "-n")
 	if !a.run("hostnamectl", "set-hostname", name) {
 		a.fail("could not set hostname %s", name)
@@ -347,11 +364,36 @@ func (a *Applier) timezone(tz string) {
 		a.fail("unknown timezone %s", tz)
 		return
 	}
-	if !a.run("timedatectl", "set-timezone", tz) {
+	set := []string{"timedatectl", "set-timezone", tz}
+	if freeBSD {
+		set = []string{"tzsetup", tz}
+	}
+	if !a.run(set[0], set[1:]...) {
 		a.fail("could not set timezone %s", tz)
 		return
 	}
 	a.say("timezone %s", tz)
+}
+
+// ntp names the time servers in a drop-in, the image's timesyncd.conf stays
+// as it is. A timesyncd that does not run is not started. FreeBSD only
+// warns: Every new device may carry the servers, whatever it runs
+func (a *Applier) ntp(servers []string) {
+	list := strings.Join(servers, " ")
+	if freeBSD {
+		a.warn("FreeBSD has no systemd-timesyncd, time servers %s not set", list)
+		return
+	}
+	conf := []byte("[Time]\nNTP=" + list + "\n")
+	if err := installFile(a.path("/etc/systemd/timesyncd.conf.d/provision.conf"), conf, 0o644, 0, 0, true); err != nil {
+		a.fail("could not install the time servers: %v", err)
+		return
+	}
+	if !a.quiet("systemctl", "try-restart", "systemd-timesyncd") {
+		a.fail("could not restart systemd-timesyncd")
+		return
+	}
+	a.say("time servers %s", list)
 }
 
 func (a *Applier) imageUserKeys(name string, keys []string) {
@@ -402,14 +444,24 @@ func (a *Applier) users(users []devicefile.User) {
 	for _, u := range sorted {
 		name := u.Name
 		if !a.quiet("id", name) {
-			if !a.run("useradd", "-m", "-U", "-G", "wheel", name) {
+			add := []string{"useradd", "-m", "-U", "-G", "wheel", name}
+			if freeBSD {
+				add = []string{"pw", "useradd", "-n", name, "-m", "-G", "wheel"}
+			}
+			if !a.run(add[0], add[1:]...) {
 				a.fail("could not create user %s", name)
 				continue
 			}
 			a.say("created user %s", name)
 		}
 		if u.PasswordHash != "" {
-			if a.runInput(name+":"+u.PasswordHash+"\n", "chpasswd", "-e") {
+			ok := false
+			if freeBSD {
+				ok = a.runInput(u.PasswordHash+"\n", "pw", "usermod", "-n", name, "-H", "0")
+			} else {
+				ok = a.runInput(name+":"+u.PasswordHash+"\n", "chpasswd", "-e")
+			}
+			if ok {
 				a.say("set the password of %s", name)
 			} else {
 				a.fail("could not set the password of %s", name)
@@ -432,8 +484,12 @@ func (a *Applier) users(users []devicefile.User) {
 		if u.Shell != "" {
 			path := a.shellPath(u.Shell)
 			info, err := os.Stat(path)
+			set := []string{"usermod", "-s", path, name}
+			if freeBSD {
+				set = []string{"pw", "usermod", "-n", name, "-s", path}
+			}
 			if path != "" && err == nil && info.Mode()&0o111 != 0 && listed(a.path("/etc/shells"), path) &&
-				a.run("usermod", "-s", path, name) {
+				a.run(set[0], set[1:]...) {
 				a.say("shell of %s is %s", name, path)
 			} else {
 				a.fail("shell %s is not installed or not in /etc/shells, %s keeps its shell", u.Shell, name)
@@ -554,11 +610,15 @@ func (a *Applier) k8s(k *devicefile.K8s) {
 			}
 		}
 	}
+	// A master always gets the directory, an empty one says it has none
 	secrets := a.path("/etc/provision/k8s-secrets")
 	os.RemoveAll(secrets)
+	if len(k.PKI) > 0 {
+		os.Mkdir(secrets, 0o700)
+	}
 	for _, s := range k.Secrets {
 		dir := filepath.Join(secrets, s.Namespace, s.Name)
-		for _, d := range []string{secrets, filepath.Dir(dir), dir} {
+		for _, d := range []string{filepath.Dir(dir), dir} {
 			os.Mkdir(d, 0o700)
 		}
 		for _, f := range s.Data {
@@ -611,6 +671,10 @@ func (a *Applier) units(c *devicefile.Config) {
 }
 
 func (a *Applier) roles(roles []string) {
+	if freeBSD {
+		a.freeBSDRoles(roles)
+		return
+	}
 	for _, role := range roles {
 		target := "role-" + role + ".target"
 		_, errEtc := os.Stat(a.path("/etc/systemd/system/" + target))

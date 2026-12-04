@@ -383,6 +383,21 @@ func TestConfig(t *testing.T) {
 	if _, err := os.Stat(e.j.Store.PlainPath("plainpw")); err == nil || len(e.fake.Requests) != requests {
 		t.Error("a bad hash file wrote a device or reached the CA")
 	}
+
+	e.j.S.RootHash = ""
+	e.j.S.NTP = []string{"2001:db8::123", "time.example.org"}
+	e.must(e.j.Config(ConfigOptions{Name: "timed", NoWG: true}))
+	if ntp, _ := e.plain("timed")["ntp"].(map[string]any); fmt.Sprint(ntp["servers"]) != "[2001:db8::123 time.example.org]" {
+		t.Errorf("ntp %v", ntp)
+	}
+	requests = len(e.fake.Requests)
+	e.j.S.NTP = []string{"time.example.org x"}
+	if err := e.j.Config(ConfigOptions{Name: "untimed", NoWG: true}); err == nil || !strings.Contains(err.Error(), "PROVISIONER_NTP") {
+		t.Errorf("not a host: %v", err)
+	}
+	if _, err := os.Stat(e.j.Store.PlainPath("untimed")); err == nil || len(e.fake.Requests) != requests {
+		t.Error("a bad time server wrote a device or reached the CA")
+	}
 }
 
 func TestWithoutACA(t *testing.T) {

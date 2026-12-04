@@ -544,3 +544,28 @@ ExecStart=/bin/true
 		}
 	}
 }
+
+func TestNTPServers(t *testing.T) {
+	cfg, err := Parse([]byte(`
+[ntp]
+servers = ["2001:db8::123", "192.0.2.123", "time.example.org"]
+`))
+	if err != nil || strings.Join(cfg.NTP, " ") != "2001:db8::123 192.0.2.123 time.example.org" {
+		t.Errorf("%v %v", cfg, err)
+	}
+	if cfg, err := Parse([]byte("[system]\nhostname = \"a\"")); err != nil || cfg.NTP != nil {
+		t.Errorf("servers without a section: %v %v", cfg, err)
+	}
+	for _, bad := range []string{
+		`servers = "time.example.org"`,
+		`servers = ["time.example.org RootDistanceMaxSec=60"]`,
+		`servers = ["fe80::1%eth0"]`,
+		`servers = ["[2001:db8::123]:123"]`,
+		`servers = [""]`,
+	} {
+		var e *Error
+		if _, err := Parse([]byte("[ntp]\n" + bad)); !errors.As(err, &e) || e.Kind != "ValueError" {
+			t.Errorf("%q: %v", bad, err)
+		}
+	}
+}

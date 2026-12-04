@@ -78,6 +78,9 @@ func (j *Jobs) Config(o ConfigOptions) error {
 	if err != nil {
 		return err
 	}
+	if err := devicefile.CheckNTP(j.S.NTP); err != nil {
+		return fmt.Errorf("PROVISIONER_NTP: %v", err)
+	}
 
 	if err := j.deviceCert(name); err != nil {
 		return err
@@ -103,6 +106,9 @@ func (j *Jobs) Config(o ConfigOptions) error {
 	}
 	if rootHash != "" {
 		fmt.Fprintf(&b, "\n[users.root]\npassword_hash = %s\n", tomlString(rootHash))
+	}
+	if len(j.S.NTP) > 0 {
+		fmt.Fprintf(&b, "\n[ntp]\nservers = %s\n", tomlList(j.S.NTP))
 	}
 	if err := store.PrivateDir(j.Store.Plain); err != nil {
 		return err

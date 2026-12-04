@@ -94,6 +94,7 @@ type Config struct {
 	User           string
 	Hostname       string
 	Timezone       string
+	NTP            []string
 	Roles          []string
 	AuthorizedKeys []string
 	Users          []User
@@ -311,6 +312,17 @@ func (p *parser) config(root table) (*Config, error) {
 		if !reRole.MatchString(role) {
 			return nil, valueError("system.roles must be lowercase role names")
 		}
+	}
+
+	ntp, err := p.table(root, "ntp", "ntp")
+	if err != nil {
+		return nil, err
+	}
+	if c.NTP, err = values(optional(ntp, "servers", []any{}), "ntp.servers"); err != nil {
+		return nil, err
+	}
+	if err := CheckNTP(c.NTP); err != nil {
+		return nil, err
 	}
 
 	ssh, err := p.table(root, "ssh", "ssh")
@@ -847,6 +859,17 @@ func (p *parser) k8s(root table, c *Config) error {
 func CheckServiceCIDR(cidr string) error {
 	if p, err := netip.ParsePrefix(cidr); err == nil && p.Addr().Is6() && p.Bits() < 108 {
 		return valueError("k8s.service_cidr must be /108 or narrower for IPv6")
+	}
+	return nil
+}
+
+// CheckNTP holds the time servers to addresses and host names, they land in
+// a line of timesyncd's configuration
+func CheckNTP(servers []string) error {
+	for _, s := range servers {
+		if addr, err := netip.ParseAddr(s); (err != nil || addr.Zone() != "") && !reHost.MatchString(s) {
+			return valueError("ntp.servers must be addresses or host names")
+		}
 	}
 	return nil
 }
