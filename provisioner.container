@@ -12,6 +12,7 @@ Volume=%h/cfg-provision:/data:Z
 Volume=%h/.config/provisioner:/config:ro,Z
 Environment=PROVISIONER_TLS_CERT=/config/server.pem
 Environment=PROVISIONER_TLS_KEY=/config/server.key
+PodmanArgs=--env PROVISIONER_NTP_SERVERS
 ReadOnly=true
 NoNewPrivileges=true
 DropCapability=all
