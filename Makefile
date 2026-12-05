@@ -4,7 +4,7 @@ PODMAN ?= podman
 QUADLET_DIR ?= $(HOME)/.config/containers/systemd
 LDFLAGS := -s -w
 
-.PHONY: build linux mips test vet image install
+.PHONY: build linux freebsd mips test vet image install
 
 build:
 	$(GO) build -trimpath -ldflags='$(LDFLAGS)' -o $(OUT)/provisioner ./cmd/provisioner
@@ -12,6 +12,11 @@ build:
 linux:
 	for arch in amd64 arm64; do \
 		CGO_ENABLED=0 GOOS=linux GOARCH=$$arch $(GO) build -trimpath -ldflags='$(LDFLAGS)' -o $(OUT)/linux-$$arch/provisioner ./cmd/provisioner || exit 1; \
+	done
+
+freebsd:
+	for arch in amd64 arm64; do \
+		CGO_ENABLED=0 GOOS=freebsd GOARCH=$$arch $(GO) build -trimpath -ldflags='$(LDFLAGS)' -o $(OUT)/freebsd-$$arch/provisioner ./cmd/provisioner || exit 1; \
 	done
 
 mips:

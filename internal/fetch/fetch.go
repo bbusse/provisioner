@@ -19,6 +19,7 @@ import (
 	"os/exec"
 	osuser "os/user"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -60,9 +61,15 @@ func readTrust(dir string) trust {
 	return trust{read("ca.pem"), read("pinnedpubkey"), read("client.pem"), read("client.key")}
 }
 
+// goos picks how the ESP and the default gateway are found, tests swap it
+var goos = runtime.GOOS
+
 func (f *Fetcher) trust() trust {
 	if esp := f.Getenv("PROVISION_ESP"); esp != "" {
 		return readTrust(esp)
+	}
+	if goos == "freebsd" {
+		return readTrust("/boot/efi")
 	}
 	root := filepath.Base(output("findmnt", "-nro", "SOURCE", "/"))
 	if root == "" || root == "." {
@@ -160,7 +167,22 @@ func pickService(data []byte) string {
 	return best
 }
 
+// routeGateway is the IPv4 gateway route -n get -inet default shows
+func routeGateway(out string) string {
+	for _, l := range strings.Split(out, "\n") {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(l), "gateway:"); ok {
+			if addr, err := netip.ParseAddr(strings.TrimSpace(v)); err == nil && addr.Is4() {
+				return addr.String()
+			}
+		}
+	}
+	return ""
+}
+
 func defaultGateway() string {
+	if goos == "freebsd" {
+		return routeGateway(output("route", "-n", "get", "-inet", "default"))
+	}
 	file, err := os.Open("/proc/net/route")
 	if err != nil {
 		return ""

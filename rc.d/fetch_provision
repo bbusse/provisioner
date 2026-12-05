@@ -1,0 +1,24 @@
+#!/bin/sh
+#
+# PROVIDE: fetch_provision
+# REQUIRE: NETWORKING ntpdate
+# BEFORE: bsd8
+# KEYWORD: firstboot
+# shellcheck disable=SC1091,SC2034
+
+. /etc/rc.subr
+
+name="fetch_provision"
+rcvar="fetch_provision_enable"
+start_cmd="${name}_start"
+stop_cmd=":"
+
+load_rc_config "${name}"
+: "${fetch_provision_enable:=NO}"
+: "${fetch_provision_user:=}"
+
+fetch_provision_start() {
+    /usr/local/bin/provisioner fetch "${fetch_provision_user}"
+}
+
+run_rc_command "$1"

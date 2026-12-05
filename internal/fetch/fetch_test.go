@@ -46,3 +46,15 @@ func TestDetachArgs(t *testing.T) {
 		t.Errorf("%s, want %s", got, want)
 	}
 }
+
+func TestRouteGateway(t *testing.T) {
+	out := "   route to: default\ndestination: default\n       mask: default\n    gateway: 192.0.2.1\n        fib: 0\n  interface: awg0\n"
+	if got := routeGateway(out); got != "192.0.2.1" {
+		t.Errorf("gateway %q", got)
+	}
+	for _, bad := range []string{"", "route: route has not been found\n", "    gateway: fe80::1%awg0\n"} {
+		if got := routeGateway(bad); got != "" {
+			t.Errorf("%q gave %q", bad, got)
+		}
+	}
+}
