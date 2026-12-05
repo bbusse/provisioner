@@ -9,6 +9,9 @@ import (
 	"encoding/pem"
 	"errors"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -165,6 +168,38 @@ func TestRegistered(t *testing.T) {
 		t.Errorf("%v", err)
 	}
 	if _, err := ca.Open("vault", settings.Env{}); err == nil || !strings.Contains(err.Error(), "no CA backend vault") {
+		t.Errorf("%v", err)
+	}
+}
+
+func TestRegisteredBao(t *testing.T) {
+	fake := opnsensetest.Start()
+	defer fake.Close()
+	bao := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/secret/data/opnsense" || r.Header.Get("X-Vault-Token") != "t0ken" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Write([]byte(`{"data":{"data":{"key":"` + fake.Key + `","secret":"` + fake.Secret + `"}}}`))
+	}))
+	defer bao.Close()
+	for _, k := range []string{"BAO_ADDR", "BAO_TOKEN", "BAO_CACERT", "OPNSENSE_API_KEY_FILE"} {
+		t.Setenv(k, "")
+		os.Unsetenv(k)
+	}
+	_, port, _ := net.SplitHostPort(fake.Addr())
+	b, err := ca.Open("opnsense", settings.Env{
+		"OPNSENSE_URL":         "https://opnsense.example:8888",
+		"OPNSENSE_CONNECT_TO":  "opnsense.example:8888:127.0.0.1:" + port,
+		"OPNSENSE_PIN":         fake.Pin(),
+		"OPNSENSE_API_KEY_BAO": "secret/opnsense",
+		"BAO_ADDR":             bao.URL,
+		"BAO_TOKEN":            "t0ken",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := b.CA("example-ca"); err != nil || got != fake.CA("example-ca").PEM() {
 		t.Errorf("%v", err)
 	}
 }

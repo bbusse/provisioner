@@ -28,25 +28,33 @@ type Client struct {
 }
 
 func New(url, connectTo, pin, keyFile string) (*Client, error) {
-	if pin == "" {
-		return nil, errors.New("OPNSENSE_PIN is not set")
-	}
 	data, err := os.ReadFile(keyFile)
 	if err != nil {
 		return nil, fmt.Errorf("cannot read the API key file %s", keyFile)
 	}
-	c := &Client{url: strings.TrimRight(url, "/")}
+	var key, secret string
 	for _, line := range strings.Split(string(data), "\n") {
 		line = strings.TrimSpace(line)
 		if v, ok := strings.CutPrefix(line, "key="); ok {
-			c.key = v
+			key = v
 		} else if v, ok := strings.CutPrefix(line, "secret="); ok {
-			c.secret = v
+			secret = v
 		}
 	}
-	if c.key == "" || c.secret == "" {
+	if key == "" || secret == "" {
 		return nil, fmt.Errorf("no key= and secret= in %s", keyFile)
 	}
+	return NewWithKey(url, connectTo, pin, key, secret)
+}
+
+func NewWithKey(url, connectTo, pin, key, secret string) (*Client, error) {
+	if pin == "" {
+		return nil, errors.New("OPNSENSE_PIN is not set")
+	}
+	if key == "" || secret == "" {
+		return nil, errors.New("opnsense: no API key or secret")
+	}
+	c := &Client{url: strings.TrimRight(url, "/"), key: key, secret: secret}
 
 	pins := map[string]bool{}
 	for _, p := range strings.Split(pin, ";") {
