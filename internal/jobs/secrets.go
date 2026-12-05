@@ -136,7 +136,7 @@ func (j *Jobs) Secret(cluster, ref string, files []string, remove bool) error {
 	}
 	if remove {
 		os.Remove(filepath.Dir(dir))
-		j.Log("cluster %s has no Secret %s any more, the cluster keeps what it has", cluster, ref)
+		j.Log("cluster %s has no Secret %s any more, its masters delete it once they have the new device file", cluster, ref)
 	} else {
 		if err := store.PrivateDir(root, filepath.Dir(dir), dir); err != nil {
 			return err

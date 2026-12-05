@@ -73,9 +73,14 @@ func (j *Jobs) Export(device string, w io.Writer) error {
 			}
 		}
 	}
+	if len(c.K8s.PKI) > 0 {
+		if err := add("k8s-secrets/", 0o700, ""); err != nil {
+			return err
+		}
+	}
 	dirs := map[string]bool{}
 	for _, s := range c.K8s.Secrets {
-		for _, d := range []string{"k8s-secrets/", "k8s-secrets/" + s.Namespace + "/", "k8s-secrets/" + s.Namespace + "/" + s.Name + "/"} {
+		for _, d := range []string{"k8s-secrets/" + s.Namespace + "/", "k8s-secrets/" + s.Namespace + "/" + s.Name + "/"} {
 			if !dirs[d] {
 				dirs[d] = true
 				if err := add(d, 0o700, ""); err != nil {

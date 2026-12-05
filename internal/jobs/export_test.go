@@ -49,7 +49,10 @@ func TestExportLaysOutWhatFetchInstalls(t *testing.T) {
 			t.Errorf("%s: %+v", name, h)
 		}
 	}
-	if len(files) != 11 {
+	if h, ok := files["k8s-secrets/"]; !ok || h.Mode != 0o700 {
+		t.Errorf("a master without Secrets gets no k8s-secrets/: %+v", h)
+	}
+	if len(files) != 12 {
 		t.Errorf("%d entries", len(files))
 	}
 
