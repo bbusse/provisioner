@@ -23,12 +23,21 @@ import (
 )
 
 type options struct {
-	listen string
-	cert   string
-	key    string
-	ca     string
-	dir    string
+	listen  string
+	cert    string
+	key     string
+	ca      string
+	dir     string
+	request string
 }
+
+// FetchNowFile asks `provisioner fetch-profiles -requested` to update the
+// files now. provide runs unprivileged and may not update them itself
+const FetchNowFile = "/tmp/provision-fetch-now"
+
+// fetchNowEvery spaces the requests that are passed on, as each costs the
+// router a download of the repository
+const fetchNowEvery = 2 * time.Minute
 
 var validCN = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9._-]*$`)
 
@@ -56,6 +65,7 @@ func Run(args []string) {
 	fs.StringVar(&o.ca, "ca", env("CA", "/etc/provision/ca.pem"), "CA that issues the client certificates (PEM)")
 	fs.StringVar(&o.dir, "dir", env("DIR", "/etc/provision"), "directory with <CN>.cms and <CN>.toml")
 	fs.Parse(args)
+	o.request = FetchNowFile
 	log.SetFlags(0)
 
 	srv, c, err := newServer(o)
@@ -97,7 +107,7 @@ func newServer(o options) (*http.Server, *certs, error) {
 		return nil, nil, err
 	}
 	srv := &http.Server{
-		Handler:           handler(o.dir),
+		Handler:           handler(o.dir, &fetchNow{file: o.request}),
 		TLSConfig:         &tls.Config{GetConfigForClient: c.config},
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
@@ -218,13 +228,58 @@ func verifyClient(roots *x509.CertPool) func([][]byte, [][]*x509.Certificate) er
 	}
 }
 
-func handler(dir string) http.Handler {
+type fetchNow struct {
+	file string
+
+	mu   sync.Mutex
+	last time.Time
+}
+
+// ask leaves the request file, unless a request was passed on within
+// fetchNowEvery. A file that is there already is a request too
+func (f *fetchNow) ask(now time.Time) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.last.IsZero() && now.Sub(f.last) < fetchNowEvery {
+		return nil
+	}
+	file, err := os.OpenFile(f.file, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if err != nil && !errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	if err == nil {
+		file.Close()
+	}
+	f.last = now
+	return nil
+}
+
+func clientCN(r *http.Request) string {
+	if r.TLS != nil && len(r.TLS.PeerCertificates) > 0 {
+		return r.TLS.PeerCertificates[0].Subject.CommonName
+	}
+	return ""
+}
+
+func handler(dir string, now *fetchNow) http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /cgi-bin/provision", func(w http.ResponseWriter, r *http.Request) {
-		var cn string
-		if r.TLS != nil && len(r.TLS.PeerCertificates) > 0 {
-			cn = r.TLS.PeerCertificates[0].Subject.CommonName
+	mux.HandleFunc("POST /cgi-bin/fetch-now", func(w http.ResponseWriter, r *http.Request) {
+		cn := clientCN(r)
+		if !validCN.MatchString(cn) {
+			log.Printf("%s: refused CN %q", r.RemoteAddr, cn)
+			w.WriteHeader(http.StatusForbidden)
+			return
 		}
+		if err := now.ask(time.Now()); err != nil {
+			log.Printf("%s: %s asked to fetch now: %v", r.RemoteAddr, cn, err)
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		log.Printf("%s: %s asked to fetch now", r.RemoteAddr, cn)
+		w.WriteHeader(http.StatusAccepted)
+	})
+	mux.HandleFunc("GET /cgi-bin/provision", func(w http.ResponseWriter, r *http.Request) {
+		cn := clientCN(r)
 		if !validCN.MatchString(cn) {
 			log.Printf("%s: refused CN %q", r.RemoteAddr, cn)
 			w.WriteHeader(http.StatusForbidden)

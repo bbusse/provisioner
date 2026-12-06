@@ -113,10 +113,11 @@ func setup(t *testing.T) *testEnv {
 		t.Fatal(err)
 	}
 	e.opts = options{
-		cert: filepath.Join(root, "server.pem"),
-		key:  filepath.Join(root, "server.key"),
-		ca:   filepath.Join(e.dir, "ca.pem"),
-		dir:  e.dir,
+		cert:    filepath.Join(root, "server.pem"),
+		key:     filepath.Join(root, "server.key"),
+		ca:      filepath.Join(e.dir, "ca.pem"),
+		dir:     e.dir,
+		request: filepath.Join(root, "fetch-now"),
 	}
 	server := e.ca.issue(t, "test-provisioner", x509.ExtKeyUsageServerAuth)
 	keyDER, err := x509.MarshalPKCS8PrivateKey(server.PrivateKey)
@@ -224,6 +225,70 @@ func TestNoFile(t *testing.T) {
 	e := setup(t)
 	resp, body := e.get(t, client(t, e.ca, "testdev"))
 	expect(t, resp, body, http.StatusOK, "application/toml", "")
+}
+
+func TestFetchNow(t *testing.T) {
+	e := setup(t)
+	dev := client(t, e.ca, "testdev")
+	resp, body, err := e.do(t, http.MethodPost, "/cgi-bin/fetch-now", dev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expect(t, resp, body, http.StatusAccepted, "", "")
+	if _, err := os.Stat(e.opts.request); err != nil {
+		t.Fatalf("no request file: %v", err)
+	}
+
+	os.Remove(e.opts.request)
+	resp, body, err = e.do(t, http.MethodPost, "/cgi-bin/fetch-now", client(t, e.ca, "otherdev"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	expect(t, resp, body, http.StatusAccepted, "", "")
+	if _, err := os.Stat(e.opts.request); err == nil {
+		t.Error("a second request right after the first was passed on")
+	}
+
+	resp, _, err = e.do(t, http.MethodGet, "/cgi-bin/fetch-now", dev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusMethodNotAllowed {
+		t.Errorf("GET: status %d, want 405", resp.StatusCode)
+	}
+	resp, body, err = e.do(t, http.MethodPost, "/cgi-bin/fetch-now", client(t, e.ca, "../testdev"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	expect(t, resp, body, http.StatusForbidden, "", "")
+}
+
+func TestFetchNowSpacing(t *testing.T) {
+	f := &fetchNow{file: filepath.Join(t.TempDir(), "fetch-now")}
+	start := time.Now()
+	for _, c := range []struct {
+		after time.Duration
+		file  bool
+	}{
+		{0, true},
+		{fetchNowEvery - time.Second, false},
+		{fetchNowEvery, true},
+	} {
+		os.Remove(f.file)
+		if err := f.ask(start.Add(c.after)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(f.file); (err == nil) != c.file {
+			t.Errorf("after %s: request file %t, want %t", c.after, err == nil, c.file)
+		}
+	}
+	if err := f.ask(start.Add(3 * fetchNowEvery)); err != nil {
+		t.Errorf("a request file that is there already: %v", err)
+	}
+	f = &fetchNow{file: filepath.Join(t.TempDir(), "missing", "fetch-now")}
+	if f.ask(start) == nil {
+		t.Error("a request file that cannot be made")
+	}
 }
 
 func TestHead(t *testing.T) {

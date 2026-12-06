@@ -238,7 +238,7 @@ func pins(data []byte) map[string]bool {
 	return out
 }
 
-func (f *Fetcher) get(server string, t trust) ([]byte, error) {
+func (f *Fetcher) client(server string, t trust) (*http.Client, error) {
 	cert, err := tls.X509KeyPair(t.cert, t.key)
 	if err != nil {
 		return nil, err
@@ -266,8 +266,11 @@ func (f *Fetcher) get(server string, t trust) ([]byte, error) {
 	} else if len(t.ca) == 0 {
 		f.warn("no CA certificate or pinned key on the ESP, not verifying %s", server)
 	}
-	client := &http.Client{Transport: &http.Transport{TLSClientConfig: cfg, Proxy: nil}, Timeout: 10 * time.Second}
-	resp, err := client.Get(server + "/cgi-bin/provision")
+	return &http.Client{Transport: &http.Transport{TLSClientConfig: cfg, Proxy: nil}, Timeout: 10 * time.Second}, nil
+}
+
+func (f *Fetcher) get(c *http.Client, server string) ([]byte, error) {
+	resp, err := c.Get(server + "/cgi-bin/provision")
 	if err != nil {
 		return nil, err
 	}
@@ -276,6 +279,38 @@ func (f *Fetcher) get(server string, t trust) ([]byte, error) {
 		return nil, fmt.Errorf("%s", resp.Status)
 	}
 	return io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+}
+
+// wait asks the server to update its files now and asks again for the
+// device's for PROVISION_FILE_WAIT seconds, as the file of a device that was
+// made just now only reaches the server with such an update
+func (f *Fetcher) wait(c *http.Client, server string) ([]byte, error) {
+	limit, err := strconv.Atoi(f.Getenv("PROVISION_FILE_WAIT"))
+	if err != nil {
+		limit = 120
+	}
+	if limit <= 0 {
+		return nil, nil
+	}
+	resp, err := c.Post(server+"/cgi-bin/fetch-now", "", nil)
+	if err != nil {
+		f.warn("could not ask %s to fetch now: %v", server, err)
+		return nil, nil
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusAccepted {
+		f.say("%s does not fetch on request: %s", server, resp.Status)
+		return nil, nil
+	}
+	f.say("%s has nothing for this device yet, asked it to fetch now, asking again for %ds", server, limit)
+	var body []byte
+	for waited := 0; waited < limit; waited += 15 {
+		f.Sleep(15 * time.Second)
+		if body, err = f.get(c, server); err == nil && len(body) > 0 {
+			return body, nil
+		}
+	}
+	return body, err
 }
 
 func (f *Fetcher) open(body []byte, server string, t trust) ([]byte, bool) {
@@ -330,7 +365,7 @@ func inSessionOf(cgroup []byte, uid string) bool {
 
 func detachArgs(exe, user string, getenv func(string) string) []string {
 	args := []string{"--unit=provision-fetch", "--collect", "--quiet"}
-	for _, k := range []string{"PATH", "PROVISION_ESP", "PROVISION_TIME_WAIT", "PROVISION_MDNS_TIMEOUT"} {
+	for _, k := range []string{"PATH", "PROVISION_ESP", "PROVISION_TIME_WAIT", "PROVISION_MDNS_TIMEOUT", "PROVISION_FILE_WAIT"} {
 		if v := getenv(k); v != "" {
 			args = append(args, "--setenv="+k+"="+v)
 		}
@@ -376,7 +411,15 @@ func (f *Fetcher) Run(user string) int {
 		f.warn("no provisioning server on mDNS and no default gateway")
 		return 1
 	}
-	body, err := f.get(server, t)
+	c, err := f.client(server, t)
+	if err != nil {
+		f.warn("could not fetch %s/cgi-bin/provision: %v", server, err)
+		return 1
+	}
+	body, err := f.get(c, server)
+	if err == nil && len(body) == 0 {
+		body, err = f.wait(c, server)
+	}
 	if err != nil {
 		f.warn("could not fetch %s/cgi-bin/provision: %v", server, err)
 		return 1

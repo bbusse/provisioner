@@ -4,6 +4,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
 	"log"
 	"net/http"
 	"net/url"
@@ -29,7 +30,7 @@ import (
 const usage = `usage: provisioner api
        provisioner provide [-listen :8443] [-cert FILE] [-key FILE] [-ca FILE] [-dir DIR]
        provisioner fetch USER
-       provisioner fetch-profiles
+       provisioner fetch-profiles [-requested]
        provisioner signer
        provisioner server NAME [SAN...]
        provisioner device NAME
@@ -268,6 +269,9 @@ func main() {
 		f := &fetch.Fetcher{Stdout: os.Stdout, Stderr: os.Stderr, Getenv: os.Getenv, Sleep: time.Sleep}
 		os.Exit(f.Run(user))
 	case "fetch-profiles":
+		if len(args) > 1 && args[1] == "-requested" && !fetchRequested() {
+			return
+		}
 		os.Exit(fetchProfiles())
 	}
 
@@ -408,6 +412,15 @@ func fetchProfiles() int {
 		Client: &http.Client{Timeout: 2 * time.Minute},
 	}
 	return f.Run()
+}
+
+// fetchRequested takes the request a client left with provide, if any
+func fetchRequested() bool {
+	err := os.Remove(os.Getenv("PROVISION_ROOT") + provide.FetchNowFile)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		die("%v", err)
+	}
+	return err == nil
 }
 
 func newClient(url string) *client.Client {
