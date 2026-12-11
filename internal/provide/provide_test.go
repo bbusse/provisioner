@@ -246,7 +246,7 @@ func TestFetchNow(t *testing.T) {
 	}
 	expect(t, resp, body, http.StatusAccepted, "", "")
 	if _, err := os.Stat(e.opts.request); err == nil {
-		t.Error("a second request right after the first was passed on")
+		t.Error("a second request right after the first was passed on at once")
 	}
 
 	resp, _, err = e.do(t, http.MethodGet, "/cgi-bin/fetch-now", dev)
@@ -264,27 +264,47 @@ func TestFetchNow(t *testing.T) {
 }
 
 func TestFetchNowSpacing(t *testing.T) {
-	f := &fetchNow{file: filepath.Join(t.TempDir(), "fetch-now")}
+	var waits []time.Duration
+	var later []func()
+	f := &fetchNow{
+		file:  filepath.Join(t.TempDir(), "fetch-now"),
+		after: func(d time.Duration, fn func()) { waits = append(waits, d); later = append(later, fn) },
+	}
+	there := func() bool { _, err := os.Stat(f.file); return err == nil }
 	start := time.Now()
-	for _, c := range []struct {
-		after time.Duration
-		file  bool
-	}{
-		{0, true},
-		{fetchNowEvery - time.Second, false},
-		{fetchNowEvery, true},
-	} {
-		os.Remove(f.file)
-		if err := f.ask(start.Add(c.after)); err != nil {
+
+	if err := f.ask(start); err != nil || !there() {
+		t.Fatalf("the first request: file %t, %v", there(), err)
+	}
+	os.Remove(f.file)
+	for _, after := range []time.Duration{30 * time.Second, time.Minute} {
+		if err := f.ask(start.Add(after)); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := os.Stat(f.file); (err == nil) != c.file {
-			t.Errorf("after %s: request file %t, want %t", c.after, err == nil, c.file)
-		}
 	}
-	if err := f.ask(start.Add(3 * fetchNowEvery)); err != nil {
+	if there() || len(later) != 1 || waits[0] != fetchNowEvery-30*time.Second {
+		t.Fatalf("requests within %s: file %t, waits %v", fetchNowEvery, there(), waits)
+	}
+	later[0]()
+	if !there() {
+		t.Fatal("the requests that waited were not passed on")
+	}
+
+	os.Remove(f.file)
+	if err := f.ask(start.Add(fetchNowEvery + time.Second)); err != nil || there() || len(later) != 2 {
+		t.Errorf("a request right after the one that waited: file %t, %d waiting, %v", there(), len(later), err)
+	}
+	if err := f.ask(start.Add(10 * fetchNowEvery)); err != nil {
+		t.Fatal(err)
+	}
+	later[1]()
+	if !there() {
+		t.Error("the second wait passed nothing on")
+	}
+	if err := f.ask(start.Add(20 * fetchNowEvery)); err != nil {
 		t.Errorf("a request file that is there already: %v", err)
 	}
+
 	f = &fetchNow{file: filepath.Join(t.TempDir(), "missing", "fetch-now")}
 	if f.ask(start) == nil {
 		t.Error("a request file that cannot be made")

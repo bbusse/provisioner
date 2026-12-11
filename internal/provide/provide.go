@@ -36,7 +36,7 @@ type options struct {
 const FetchNowFile = "/tmp/provision-fetch-now"
 
 // fetchNowEvery spaces the requests that are passed on, as each costs the
-// router a download of the repository
+// router a download of the repository. One that comes sooner waits
 const fetchNowEvery = 2 * time.Minute
 
 var validCN = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9._-]*$`)
@@ -106,8 +106,9 @@ func newServer(o options) (*http.Server, *certs, error) {
 	if err := c.reload(); err != nil {
 		return nil, nil, err
 	}
+	now := &fetchNow{file: o.request, after: func(d time.Duration, f func()) { time.AfterFunc(d, f) }}
 	srv := &http.Server{
-		Handler:           handler(o.dir, &fetchNow{file: o.request}),
+		Handler:           handler(o.dir, now),
 		TLSConfig:         &tls.Config{GetConfigForClient: c.config},
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
@@ -229,29 +230,53 @@ func verifyClient(roots *x509.CertPool) func([][]byte, [][]*x509.Certificate) er
 }
 
 type fetchNow struct {
-	file string
+	file  string
+	after func(time.Duration, func())
 
-	mu   sync.Mutex
-	last time.Time
+	mu      sync.Mutex
+	last    time.Time
+	waiting bool
 }
 
-// ask leaves the request file, unless a request was passed on within
-// fetchNowEvery. A file that is there already is a request too
+// ask leaves the request file. A request within fetchNowEvery of the last
+// one that was passed on waits for the rest of it, and the requests that
+// wait meanwhile go with it
 func (f *fetchNow) ask(now time.Time) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if !f.last.IsZero() && now.Sub(f.last) < fetchNowEvery {
+	if f.waiting {
 		return nil
 	}
-	file, err := os.OpenFile(f.file, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
-	if err != nil && !errors.Is(err, fs.ErrExist) {
-		return err
+	if wait := fetchNowEvery - now.Sub(f.last); !f.last.IsZero() && wait > 0 {
+		f.waiting = true
+		f.after(wait, func() {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			f.waiting = false
+			f.last = f.last.Add(fetchNowEvery)
+			if err := f.leave(); err != nil {
+				log.Printf("fetch now: %v", err)
+			}
+		})
+		return nil
 	}
-	if err == nil {
-		file.Close()
+	if err := f.leave(); err != nil {
+		return err
 	}
 	f.last = now
 	return nil
+}
+
+// leave makes the request file. One that is there already is a request too
+func (f *fetchNow) leave() error {
+	file, err := os.OpenFile(f.file, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if errors.Is(err, fs.ErrExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return file.Close()
 }
 
 func clientCN(r *http.Request) string {
