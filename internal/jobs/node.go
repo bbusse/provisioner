@@ -172,6 +172,9 @@ func (j *Jobs) NodeCreate(name string, req client.NodeRequest) error {
 			return err
 		}
 	}
+	if err := j.publish(name); err != nil {
+		return err
+	}
 	return j.vm(name, req.Image, req.Template, hv.Addr, map[string]string{
 		"cluster": req.Cluster, "template": req.Template, "image": req.Image, "owner": req.Owner,
 		"created": time.Now().UTC().Format(time.RFC3339),
@@ -242,5 +245,8 @@ func (j *Jobs) NodeDelete(name, owner string) error {
 		return err
 	}
 	j.Log("removed the device file and certificate of %s", name)
+	if err := j.publish(name); err != nil {
+		j.Log("did not push the removal of devices/%s.cms: %v", name, err)
+	}
 	return nil
 }

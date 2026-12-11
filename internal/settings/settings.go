@@ -27,6 +27,7 @@ type Settings struct {
 	NTP          []string
 	PlainDir     string
 	DevicesDir   string
+	Push         bool
 	Listen       string
 	TLSCert      string
 	TLSKey       string
@@ -211,6 +212,10 @@ func Load() (*Settings, error) {
 	if err != nil {
 		return nil, err
 	}
+	push, err := strconv.ParseBool(env.Get("PROVISIONER_PUSH", "false"))
+	if err != nil {
+		return nil, fmt.Errorf("PROVISIONER_PUSH: %w", err)
+	}
 	return &Settings{
 		CA:           env.Get("PROVISIONER_CA", ""),
 		Env:          env,
@@ -227,6 +232,7 @@ func Load() (*Settings, error) {
 		NTP:          env.List("PROVISIONER_NTP_SERVERS"),
 		PlainDir:     env.Get("CFG_PROVISION_PLAIN", filepath.Join(data, "plain")),
 		DevicesDir:   env.Get("CFG_PROVISION_DEVICES", filepath.Join(data, "devices")),
+		Push:         push,
 		Listen:       env.Get("PROVISIONER_LISTEN", ":8444"),
 		TLSCert:      env.Get("PROVISIONER_TLS_CERT", ""),
 		TLSKey:       env.Get("PROVISIONER_TLS_KEY", ""),

@@ -25,7 +25,11 @@ type Jobs struct {
 	Hypervisor func(addr, uri string) (Hypervisor, error)
 	Images     func() (Images, error)
 	SSH        func(dest, script string) error
-	backend    ca.Backend
+	// Git runs git in a directory, for publish
+	Git func(dir string, args ...string) error
+	// ProvideHosts are the addresses of each host that serves machine files
+	ProvideHosts func() ([][]string, error)
+	backend      ca.Backend
 }
 
 func New(s *settings.Settings, log func(string, ...any)) *Jobs {
@@ -40,6 +44,8 @@ func New(s *settings.Settings, log func(string, ...any)) *Jobs {
 	j.Hypervisor = j.openHypervisor
 	j.Images = j.openImages
 	j.SSH = runSSH
+	j.Git = runGit
+	j.ProvideHosts = discoverProvide
 	return j
 }
 
