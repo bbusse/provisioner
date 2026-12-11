@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bbusse/provisioner/internal/devicefile"
+	"github.com/bbusse/provisioner/internal/machinefile"
 )
 
 // Tests swap these, they run unprivileged and without a systemd-network group
@@ -145,7 +145,7 @@ func mergeKeys(path string, keys []string, uid, gid int) error {
 	return os.Chmod(path, 0o600)
 }
 
-func (a *Applier) Apply(c *devicefile.Config, imageUser string) bool {
+func (a *Applier) Apply(c *machinefile.Config, imageUser string) bool {
 	if freeBSD {
 		if parts := systemdParts(c, imageUser); len(parts) > 0 {
 			a.fail("FreeBSD has no systemd for %s", strings.Join(parts, ", "))
@@ -168,7 +168,7 @@ func (a *Applier) Apply(c *devicefile.Config, imageUser string) bool {
 	a.users(c.Users)
 	network := c.SystemUnits.Network
 	if c.WGNetdev != nil {
-		network = append([]devicefile.Unit{{Name: "wg0.netdev", Content: string(lines(c.WGNetdev))},
+		network = append([]machinefile.Unit{{Name: "wg0.netdev", Content: string(lines(c.WGNetdev))},
 			{Name: "wg0.network", Content: string(lines(c.WGNetwork))}}, network...)
 	}
 	if len(network) > 0 {
@@ -377,7 +377,7 @@ func (a *Applier) timezone(tz string) {
 
 // ntp names the time servers in a drop-in, the image's timesyncd.conf stays
 // as it is. A timesyncd that does not run is not started. FreeBSD only
-// warns: Every new device may carry the servers, whatever it runs
+// warns: Every new machine may carry the servers, whatever it runs
 func (a *Applier) ntp(servers []string) {
 	list := strings.Join(servers, " ")
 	if freeBSD {
@@ -437,8 +437,8 @@ func listed(path, line string) bool {
 	return false
 }
 
-func (a *Applier) users(users []devicefile.User) {
-	sorted := append([]devicefile.User(nil), users...)
+func (a *Applier) users(users []machinefile.User) {
+	sorted := append([]machinefile.User(nil), users...)
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Name < sorted[j].Name })
 	clones := false
 	for _, u := range sorted {
@@ -567,7 +567,7 @@ func (a *Applier) users(users []devicefile.User) {
 	}
 }
 
-func (a *Applier) networkd(files []devicefile.Unit) {
+func (a *Applier) networkd(files []machinefile.Unit) {
 	gid := 0
 	if g, err := lookupGroup("systemd-network"); err == nil {
 		gid, _ = strconv.Atoi(g.Gid)
@@ -584,7 +584,7 @@ func (a *Applier) networkd(files []devicefile.Unit) {
 	}
 }
 
-func (a *Applier) k8s(k *devicefile.K8s) {
+func (a *Applier) k8s(k *machinefile.K8s) {
 	os.MkdirAll(a.path("/etc/provision"), 0o755)
 	if err := installFile(a.path("/etc/provision/k8s.conf"), lines(k.Conf), 0o600, 0, 0, false); err != nil {
 		a.fail("could not install the k8s configuration: %v", err)
@@ -636,10 +636,10 @@ func (a *Applier) k8s(k *devicefile.K8s) {
 	a.say("installed the k8s configuration for cluster %s", cluster)
 }
 
-func (a *Applier) units(c *devicefile.Config) {
+func (a *Applier) units(c *machinefile.Config) {
 	for _, scope := range []struct {
 		name  string
-		units devicefile.Units
+		units machinefile.Units
 	}{{"system", c.SystemUnits}, {"user", c.UserUnits}} {
 		for _, f := range scope.units.Files {
 			if err := installFile(a.path("/etc/systemd/"+scope.name+"/"+f.Name), []byte(f.Content), 0o644, 0, 0, true); err != nil {

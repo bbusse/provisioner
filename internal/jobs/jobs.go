@@ -35,7 +35,7 @@ type Jobs struct {
 func New(s *settings.Settings, log func(string, ...any)) *Jobs {
 	j := &Jobs{
 		S:     s,
-		Store: &store.Store{Certs: s.CertsDir, Plain: s.PlainDir, Devices: s.DevicesDir},
+		Store: &store.Store{Certs: s.CertsDir, Plain: s.PlainDir, Machines: s.MachinesDir},
 		Log:   log,
 	}
 	j.Backend = func() (ca.Backend, error) {
@@ -162,7 +162,7 @@ func (j *Jobs) Signer() error {
 	return j.issue(ca.ProfileClient, store.SignerName, nil)
 }
 
-func (j *Jobs) deviceCert(name string) error {
+func (j *Jobs) machineCert(name string) error {
 	if j.Store.HasCert(name) {
 		j.Log("%s has a client certificate, keeping it", name)
 		return nil
@@ -170,30 +170,30 @@ func (j *Jobs) deviceCert(name string) error {
 	return j.issue(ca.ProfileClient, name, nil)
 }
 
-func (j *Jobs) deviceDone(name string) {
-	j.Log("commit and push devices/%s.cms, routers pull it", name)
-	j.Log("On the device image:\n  image-builder provision-add-trust DISK %s", name)
+func (j *Jobs) machineDone(name string) {
+	j.Log("commit and push machines/%s.cms, routers pull it", name)
+	j.Log("On the machine image:\n  image-builder provision-add-trust DISK %s", name)
 }
 
-func checkDevice(name string) error {
+func checkMachine(name string) error {
 	if err := store.CheckName(name); err != nil {
 		return err
 	}
 	if name == store.SignerName {
-		return fmt.Errorf("%s is the signer, not a device", name)
+		return fmt.Errorf("%s is the signer, not a machine", name)
 	}
 	return nil
 }
 
-func (j *Jobs) Device(name string) error {
-	if err := checkDevice(name); err != nil {
+func (j *Jobs) Machine(name string) error {
+	if err := checkMachine(name); err != nil {
 		return err
 	}
 	signer, err := j.Store.Signer()
 	if err != nil {
 		return err
 	}
-	if err := j.deviceCert(name); err != nil {
+	if err := j.machineCert(name); err != nil {
 		return err
 	}
 	if err := j.wgPeer(name, j.Store.PlainPath(name)); err != nil {
@@ -205,7 +205,7 @@ func (j *Jobs) Device(name string) error {
 	if err := j.Store.Seal(name, signer, j.Log); err != nil {
 		return err
 	}
-	j.deviceDone(name)
+	j.machineDone(name)
 	return nil
 }
 

@@ -32,7 +32,7 @@ func runGit(dir string, args ...string) error {
 }
 
 // publish commits the machine file of name, or its removal, in the repository
-// the devices directory is in and pushes it, when PROVISIONER_PUSH is set.
+// the machines directory is in and pushes it, when PROVISIONER_PUSH is set.
 // The hosts that serve machine files fetch them from that repository, so for
 // a new file it then asks them to fetch now. Only that one file is
 // committed, whatever else the checkout has
@@ -40,7 +40,7 @@ func (j *Jobs) publish(name string) error {
 	if !j.S.Push {
 		return nil
 	}
-	dir := j.Store.Devices
+	dir := j.Store.Machines
 	file := filepath.Base(j.Store.SealedPath(name))
 	added := store.Exists(j.Store.SealedPath(name))
 	what := "Add"
@@ -54,7 +54,7 @@ func (j *Jobs) publish(name string) error {
 		return err
 	}
 	if j.Git(dir, "diff", "--cached", "--quiet", "--", file) != nil {
-		if err := j.Git(dir, "commit", "-q", "-m", "devices: "+what+" "+name, "--", file); err != nil {
+		if err := j.Git(dir, "commit", "-q", "-m", "machines: "+what+" "+name, "--", file); err != nil {
 			return err
 		}
 	}
@@ -66,7 +66,7 @@ func (j *Jobs) publish(name string) error {
 			return err
 		}
 	}
-	j.Log("pushed devices/%s", file)
+	j.Log("pushed machines/%s", file)
 	if added {
 		j.fetchNow(name)
 	}

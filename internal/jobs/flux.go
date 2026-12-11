@@ -70,7 +70,7 @@ func fluxSection(certs, cluster string) (string, error) {
 
 var reTableHeader = regexp.MustCompile(`^\[\[?[A-Za-z0-9_."/-]+\]\]?[ \t]*$`)
 
-// dropTables removes the tables whose header matches drop from a device
+// dropTables removes the tables whose header matches drop from a machine
 // file's text. Their values span lines, known_hosts lines start with [, so
 // only a header outside a multi-line string ends one
 func dropTables(text string, drop *regexp.Regexp) string {
@@ -184,13 +184,13 @@ func (j *Jobs) Flux(cluster, repo string) error {
 		return err
 	}
 	if len(masters) == 0 {
-		j.Log("cluster %s has no master in %s yet, k8s DEVICE %s master adds the key", cluster, j.Store.Plain, cluster)
+		j.Log("cluster %s has no master in %s yet, k8s MACHINE %s master adds the key", cluster, j.Store.Plain, cluster)
 	}
 	j.Log("add this read-only deploy key to %s:\n  %s", repo, strings.TrimSpace(string(authorized)))
 	return nil
 }
 
-// plainMasters are the devices in plain/ that are masters of cluster
+// plainMasters are the machines in plain/ that are masters of cluster
 func (j *Jobs) plainMasters(cluster string) ([]string, error) {
 	var masters []string
 	plains, _ := filepath.Glob(filepath.Join(j.Store.Plain, "*.toml"))
@@ -209,36 +209,36 @@ func (j *Jobs) plainMasters(cluster string) ([]string, error) {
 // replaceInMasters puts section in place of the tables matching drop in
 // each master's plain file and seals it again
 func (j *Jobs) replaceInMasters(masters []string, signer *store.Signer, drop *regexp.Regexp, section, what string) error {
-	for _, device := range masters {
-		path := j.Store.PlainPath(device)
+	for _, machine := range masters {
+		path := j.Store.PlainPath(machine)
 		text, err := os.ReadFile(path)
 		if err != nil {
 			return err
 		}
-		if err := j.writeChecked(device, dropTables(string(text), drop)+section); err != nil {
+		if err := j.writeChecked(machine, dropTables(string(text), drop)+section); err != nil {
 			return fmt.Errorf("could not add %s to %s: %w", what, path, err)
 		}
-		j.Log("%s carries %s", device, what)
-		if err := j.Store.Seal(device, signer, j.Log); err != nil {
+		j.Log("%s carries %s", machine, what)
+		if err := j.Store.Seal(machine, signer, j.Log); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// writeChecked writes a device's plain file once its new text parses
-func (j *Jobs) writeChecked(device, text string) error {
+// writeChecked writes a machine's plain file once its new text parses
+func (j *Jobs) writeChecked(machine, text string) error {
 	work, err := os.MkdirTemp(j.Store.Plain, ".edit.")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(work)
-	candidate := filepath.Join(work, device+".toml")
+	candidate := filepath.Join(work, machine+".toml")
 	if err := os.WriteFile(candidate, []byte(text), 0o600); err != nil {
 		return err
 	}
 	if err := j.Store.CheckTOML(candidate); err != nil {
 		return err
 	}
-	return store.WriteFile(j.Store.PlainPath(device), []byte(text), 0o600)
+	return store.WriteFile(j.Store.PlainPath(machine), []byte(text), 0o600)
 }

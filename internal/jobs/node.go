@@ -13,14 +13,14 @@ import (
 	"time"
 
 	"github.com/bbusse/provisioner/client"
-	"github.com/bbusse/provisioner/internal/devicefile"
 	"github.com/bbusse/provisioner/internal/libvirt"
+	"github.com/bbusse/provisioner/internal/machinefile"
 	"github.com/bbusse/provisioner/internal/store"
 )
 
 var ErrNotFound = client.ErrNotFound
 
-// A node is a device with a VM that this made: Its domain carries metadata
+// A node is a machine with a VM that this made: Its domain carries metadata
 // and certs/NAME/node marks its files. Only what carries one of the two is
 // ever removed, and only for the owner both name
 func (j *Jobs) nodeMarker(name string) string {
@@ -104,13 +104,13 @@ func (j *Jobs) Node(name string) (*client.Node, error) {
 	return nil, fmt.Errorf("node %s: %w", name, ErrNotFound)
 }
 
-// NodeCreate makes the device name as a client of the cluster that registers
-// with its provider ID and the taints, seals its device file where it is
+// NodeCreate makes the machine name as a client of the cluster that registers
+// with its provider ID and the taints, seals its machine file where it is
 // served from, and then makes and starts its VM
 // A node that is there already with the same request is left alone, what an
 // earlier try of the same owner left behind is taken up again
 func (j *Jobs) NodeCreate(name string, req client.NodeRequest) error {
-	if err := checkDevice(name); err != nil {
+	if err := checkMachine(name); err != nil {
 		return err
 	}
 	for what, v := range map[string]string{"cluster": req.Cluster, "template": req.Template, "image": req.Image} {
@@ -126,7 +126,7 @@ func (j *Jobs) NodeCreate(name string, req client.NodeRequest) error {
 		return fmt.Errorf("no hypervisor %q in PROVISIONER_HYPERVISORS", req.Hypervisor)
 	}
 	providerID := client.Node{Name: name, NodeSpec: req.NodeSpec}.ProviderID()
-	if err := devicefile.CheckRegistration(providerID, req.Taints); err != nil {
+	if err := machinefile.CheckRegistration(providerID, req.Taints); err != nil {
 		return err
 	}
 	switch n, err := j.Node(name); {
@@ -150,7 +150,7 @@ func (j *Jobs) NodeCreate(name string, req client.NodeRequest) error {
 	if !marked {
 		for _, p := range []string{j.Store.CertDir(name), j.Store.PlainPath(name), j.Store.SealedPath(name)} {
 			if _, err := os.Stat(p); err == nil {
-				return fmt.Errorf("%s is a device already, %s exists", name, p)
+				return fmt.Errorf("%s is a machine already, %s exists", name, p)
 			}
 		}
 		if err := store.PrivateDir(j.S.CertsDir, j.Store.CertDir(name)); err != nil {
@@ -182,13 +182,13 @@ func (j *Jobs) NodeCreate(name string, req client.NodeRequest) error {
 }
 
 // NodeDelete removes owner's node: Its VM and disk from whichever hypervisor
-// has them, then its device file and certificate. It answers ErrNotFound
+// has them, then its machine file and certificate. It answers ErrNotFound
 // once nothing of the node is left
 // A VM only goes with a node's metadata that names owner. One of that name
 // without metadata is somebody else's, and a disk without a VM may be, so
 // both stay
 func (j *Jobs) NodeDelete(name, owner string) error {
-	if err := checkDevice(name); err != nil {
+	if err := checkMachine(name); err != nil {
 		return err
 	}
 	have, marked, err := j.nodeOwner(name)
@@ -244,9 +244,9 @@ func (j *Jobs) NodeDelete(name, owner string) error {
 	if err := os.RemoveAll(j.Store.CertDir(name)); err != nil {
 		return err
 	}
-	j.Log("removed the device file and certificate of %s", name)
+	j.Log("removed the machine file and certificate of %s", name)
 	if err := j.publish(name); err != nil {
-		j.Log("did not push the removal of devices/%s.cms: %v", name, err)
+		j.Log("did not push the removal of machines/%s.cms: %v", name, err)
 	}
 	return nil
 }

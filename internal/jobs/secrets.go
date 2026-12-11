@@ -8,7 +8,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/bbusse/provisioner/internal/devicefile"
+	"github.com/bbusse/provisioner/internal/machinefile"
 	"github.com/bbusse/provisioner/internal/store"
 )
 
@@ -35,11 +35,11 @@ func literal(s string) (string, error) {
 
 // readSecrets are the Secrets of cluster, NAMESPACE/NAME/KEY in its
 // secrets directory
-func readSecrets(certs, cluster string) ([]devicefile.Secret, error) {
+func readSecrets(certs, cluster string) ([]machinefile.Secret, error) {
 	dir := secretsDir(certs, cluster)
 	keys, _ := filepath.Glob(filepath.Join(dir, "*", "*", "*"))
 	sort.Strings(keys)
-	var secrets []devicefile.Secret
+	var secrets []machinefile.Secret
 	for _, path := range keys {
 		rel, _ := filepath.Rel(dir, path)
 		parts := strings.Split(rel, string(filepath.Separator))
@@ -51,10 +51,10 @@ func readSecrets(certs, cluster string) ([]devicefile.Secret, error) {
 			return nil, err
 		}
 		if n := len(secrets); n == 0 || secrets[n-1].Namespace != parts[0] || secrets[n-1].Name != parts[1] {
-			secrets = append(secrets, devicefile.Secret{Namespace: parts[0], Name: parts[1]})
+			secrets = append(secrets, machinefile.Secret{Namespace: parts[0], Name: parts[1]})
 		}
 		s := &secrets[len(secrets)-1]
-		s.Data = append(s.Data, devicefile.SecretKey{Name: parts[2], Value: string(value)})
+		s.Data = append(s.Data, machinefile.SecretKey{Name: parts[2], Value: string(value)})
 	}
 	return secrets, nil
 }
@@ -68,7 +68,7 @@ func secretsSection(certs, cluster string) (string, error) {
 	}
 	var b strings.Builder
 	for _, s := range secrets {
-		if err := devicefile.CheckSecret(s); err != nil {
+		if err := machinefile.CheckSecret(s); err != nil {
 			return "", err
 		}
 		fmt.Fprintf(&b, "\n[k8s.secrets.\"%s/%s\"]\n", s.Namespace, s.Name)
@@ -95,7 +95,7 @@ func (j *Jobs) Secret(cluster, ref string, files []string, remove bool) error {
 		return fmt.Errorf("no cluster %s, run cluster %s", cluster, cluster)
 	}
 	ns, name, _ := strings.Cut(ref, "/")
-	s := devicefile.Secret{Namespace: ns, Name: name}
+	s := machinefile.Secret{Namespace: ns, Name: name}
 	for _, f := range files {
 		key, path, ok := strings.Cut(f, "=")
 		if !ok {
@@ -108,9 +108,9 @@ func (j *Jobs) Secret(cluster, ref string, files []string, remove bool) error {
 		if _, err := literal(string(value)); err != nil {
 			return fmt.Errorf("%s %w", path, err)
 		}
-		s.Data = append(s.Data, devicefile.SecretKey{Name: key, Value: string(value)})
+		s.Data = append(s.Data, machinefile.SecretKey{Name: key, Value: string(value)})
 	}
-	if err := devicefile.CheckSecretName(ns, name); err != nil {
+	if err := machinefile.CheckSecretName(ns, name); err != nil {
 		return err
 	}
 	root := secretsDir(j.S.CertsDir, cluster)
@@ -119,7 +119,7 @@ func (j *Jobs) Secret(cluster, ref string, files []string, remove bool) error {
 		if _, err := os.Stat(dir); err != nil {
 			return fmt.Errorf("cluster %s has no Secret %s", cluster, ref)
 		}
-	} else if err := devicefile.CheckSecret(s); err != nil {
+	} else if err := machinefile.CheckSecret(s); err != nil {
 		return err
 	}
 
@@ -136,7 +136,7 @@ func (j *Jobs) Secret(cluster, ref string, files []string, remove bool) error {
 	}
 	if remove {
 		os.Remove(filepath.Dir(dir))
-		j.Log("cluster %s has no Secret %s any more, its masters delete it once they have the new device file", cluster, ref)
+		j.Log("cluster %s has no Secret %s any more, its masters delete it once they have the new machine file", cluster, ref)
 	} else {
 		if err := store.PrivateDir(root, filepath.Dir(dir), dir); err != nil {
 			return err
@@ -157,7 +157,7 @@ func (j *Jobs) Secret(cluster, ref string, files []string, remove bool) error {
 		return err
 	}
 	if len(masters) == 0 {
-		j.Log("cluster %s has no master in %s yet, k8s DEVICE %s master adds the Secrets", cluster, j.Store.Plain, cluster)
+		j.Log("cluster %s has no master in %s yet, k8s MACHINE %s master adds the Secrets", cluster, j.Store.Plain, cluster)
 	}
 	return nil
 }

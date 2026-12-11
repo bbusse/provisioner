@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/bbusse/provisioner/internal/devicefile"
+	"github.com/bbusse/provisioner/internal/machinefile"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -39,8 +39,8 @@ func TestFluxGivesTheMastersADeployKey(t *testing.T) {
 	e.signer()
 	host := fakeHost(t)
 	e.must(e.j.Cluster(ClusterOptions{Name: "example"}))
-	e.device("m1")
-	e.device("c1")
+	e.machine("m1")
+	e.machine("c1")
 	e.must(e.j.K8s("m1", "example", "master"))
 	e.must(e.j.K8s("c1", "example", "client"))
 
@@ -58,7 +58,7 @@ func TestFluxGivesTheMastersADeployKey(t *testing.T) {
 		t.Errorf("did not say what to add: %q", e.log)
 	}
 
-	m1, err := devicefile.Parse([]byte(e.opens("m1", "m1")))
+	m1, err := machinefile.Parse([]byte(e.opens("m1", "m1")))
 	e.must(err)
 	if len(m1.K8s.Flux) != 2 || m1.K8s.Flux[0].Name != "identity" || !strings.Contains(m1.K8s.Flux[0].PEM, "OPENSSH PRIVATE KEY") {
 		t.Errorf("m1 flux %+v", m1.K8s.Flux)
@@ -75,9 +75,9 @@ func TestFluxGivesTheMastersADeployKey(t *testing.T) {
 		}
 	}
 
-	e.device("m2")
+	e.machine("m2")
 	e.must(e.j.K8s("m2", "example", "master"))
-	m2, err := devicefile.Parse([]byte(e.opens("m2", "m2")))
+	m2, err := machinefile.Parse([]byte(e.opens("m2", "m2")))
 	e.must(err)
 	if len(m2.K8s.Flux) != 2 || m2.K8s.Flux[0].PEM != m1.K8s.Flux[0].PEM {
 		t.Error("a later master did not get the same deploy key")
@@ -85,7 +85,7 @@ func TestFluxGivesTheMastersADeployKey(t *testing.T) {
 
 	newHost := fakeHost(t)
 	e.must(e.j.Flux("example", repo))
-	again, err := devicefile.Parse([]byte(e.opens("m1", "m1")))
+	again, err := machinefile.Parse([]byte(e.opens("m1", "m1")))
 	e.must(err)
 	if again.K8s.Flux[0].PEM != m1.K8s.Flux[0].PEM {
 		t.Error("a second run made a new deploy key")
@@ -93,10 +93,10 @@ func TestFluxGivesTheMastersADeployKey(t *testing.T) {
 	if want := "[git.example.org]:2222 " + strings.TrimSpace(string(ssh.MarshalAuthorizedKey(newHost))); again.K8s.Flux[1].PEM != want {
 		t.Errorf("known_hosts %q, want %q", again.K8s.Flux[1].PEM, want)
 	}
-	for _, device := range []string{"m1", "m2"} {
-		text, _ := os.ReadFile(e.j.Store.PlainPath(device))
+	for _, machine := range []string{"m1", "m2"} {
+		text, _ := os.ReadFile(e.j.Store.PlainPath(machine))
 		if n := strings.Count(string(text), "[k8s.flux]"); n != 1 {
-			t.Errorf("%s has %d [k8s.flux] sections", device, n)
+			t.Errorf("%s has %d [k8s.flux] sections", machine, n)
 		}
 	}
 	for _, bad := range []string{"https://git.example.org/org/fleet", "ssh://git.example.org/org/fleet", "git@git.example.org:org/fleet"} {

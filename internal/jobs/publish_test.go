@@ -86,10 +86,10 @@ func TestPublish(t *testing.T) {
 
 	e.must(e.j.NodeCreate("node-0", nodeRequest))
 	other("pull", "-q")
-	if got := other("log", "-1", "--format=%s"); got != "devices: Add node-0" {
+	if got := other("log", "-1", "--format=%s"); got != "machines: Add node-0" {
 		t.Errorf("last commit %q", got)
 	}
-	if got := other("show", "--name-only", "--format=", "HEAD"); got != "devices/node-0.cms" {
+	if got := other("show", "--name-only", "--format=", "HEAD"); got != "machines/node-0.cms" {
 		t.Errorf("the commit holds %q, not just the machine file", got)
 	}
 	if got := asked(); !slices.Equal(got, []string{"node-0"}) {
@@ -100,19 +100,19 @@ func TestPublish(t *testing.T) {
 	other("push", "-q")
 	e.must(e.j.NodeCreate("node-1", nodeRequest))
 	other("pull", "-q")
-	if got := other("log", "-2", "--format=%s"); got != "devices: Add node-1\nsomebody else's" {
+	if got := other("log", "-2", "--format=%s"); got != "machines: Add node-1\nsomebody else's" {
 		t.Errorf("after a push from elsewhere: %q", got)
 	}
-	if got := other("show", "--name-only", "--format=", "HEAD"); got != "devices/node-1.cms" {
+	if got := other("show", "--name-only", "--format=", "HEAD"); got != "machines/node-1.cms" {
 		t.Errorf("the commit holds %q, not just the machine file", got)
 	}
 
 	e.must(e.j.NodeDelete("node-0", ""))
 	other("pull", "-q")
-	if got := other("log", "-1", "--format=%s"); got != "devices: Remove node-0" {
+	if got := other("log", "-1", "--format=%s"); got != "machines: Remove node-0" {
 		t.Errorf("last commit %q", got)
 	}
-	if _, err := os.Stat(filepath.Join(e.dir, "devices", "node-1.cms")); err != nil {
+	if _, err := os.Stat(filepath.Join(e.dir, "machines", "node-1.cms")); err != nil {
 		t.Error(err)
 	}
 	if got := asked(); len(got) != 2 {

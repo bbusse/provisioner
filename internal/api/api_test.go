@@ -66,8 +66,8 @@ func TestAPI(t *testing.T) {
 		CAName: "example-ca", CertDays: 397, KeyType: "ec",
 		WGInstance: "example", WGKeepalive: 25, K8sParentCA: "example-root", K8sCADays: 3650,
 		CertsDir: filepath.Join(dir, "data", "certs"), PlainDir: filepath.Join(dir, "data", "plain"),
-		DevicesDir: filepath.Join(dir, "data", "devices"),
-		TLSCert:    serverCert, TLSKey: serverKey, ClientCA: caPath, Admins: []string{"admin-test"},
+		MachinesDir: filepath.Join(dir, "data", "machines"),
+		TLSCert:     serverCert, TLSKey: serverKey, ClientCA: caPath, Admins: []string{"admin-test"},
 		NodeClients: map[string]string{"nodes-test": "mine"},
 		Hypervisors: map[string]settings.Hypervisor{"host-a": {Addr: "a.example:16514", Driver: "bhyve"}},
 	}
@@ -96,7 +96,7 @@ func TestAPI(t *testing.T) {
 		t.Fatalf("signer: %v %v", err, resp)
 	}
 	resp = Response{}
-	if err := admin.Do("POST", "/v1/devices/dev/config", map[string]any{"user": "bob", "no_wg": true}, &resp); err != nil || resp.Error != "" {
+	if err := admin.Do("POST", "/v1/machines/dev/config", map[string]any{"user": "bob", "no_wg": true}, &resp); err != nil || resp.Error != "" {
 		t.Fatalf("config: %v %+v", err, resp)
 	}
 	if !strings.Contains(strings.Join(resp.Log, "\n"), "provision-add-trust DISK dev") {
@@ -105,28 +105,28 @@ func TestAPI(t *testing.T) {
 	if strings.Contains(strings.Join(resp.Log, "\n"), "PRIVATE KEY") || strings.Contains(strings.Join(resp.Log, "\n"), "hostname") {
 		t.Errorf("the response carries file contents: %v", resp.Log)
 	}
-	var devices []Device
-	if err := admin.Do("GET", "/v1/devices", nil, &devices); err != nil {
+	var machines []Machine
+	if err := admin.Do("GET", "/v1/machines", nil, &machines); err != nil {
 		t.Fatal(err)
 	}
-	if len(devices) != 1 || devices[0] != (Device{Name: "dev", Plain: true, Sealed: true, Cert: true}) {
-		t.Errorf("devices %+v", devices)
+	if len(machines) != 1 || machines[0] != (Machine{Name: "dev", Plain: true, Sealed: true, Cert: true}) {
+		t.Errorf("machines %+v", machines)
 	}
-	st := &store.Store{Certs: s.CertsDir, Plain: s.PlainDir, Devices: s.DevicesDir}
+	st := &store.Store{Certs: s.CertsDir, Plain: s.PlainDir, Machines: s.MachinesDir}
 	if _, err := os.Stat(st.SealedPath("dev")); err != nil {
 		t.Error(err)
 	}
 
 	resp = Response{}
-	admin.Do("POST", "/v1/devices/dev/config", map[string]any{"no_wg": true}, &resp)
+	admin.Do("POST", "/v1/machines/dev/config", map[string]any{"no_wg": true}, &resp)
 	if !strings.Contains(resp.Error, "exists") {
 		t.Errorf("a second config: %+v", resp)
 	}
-	raw, err := admin.HTTP.Post(ts.URL+"/v1/devices/dev2/config", "application/json", strings.NewReader(`{"frobnicate": 1}`))
+	raw, err := admin.HTTP.Post(ts.URL+"/v1/machines/dev2/config", "application/json", strings.NewReader(`{"frobnicate": 1}`))
 	if err != nil || raw.StatusCode != http.StatusBadRequest {
 		t.Errorf("an unknown field: %v %v", err, raw.Status)
 	}
-	raw, err = admin.HTTP.Get(ts.URL + "/v1/devices/dev")
+	raw, err = admin.HTTP.Get(ts.URL + "/v1/machines/dev")
 	if err != nil || raw.StatusCode != http.StatusMethodNotAllowed {
 		t.Errorf("GET on a job: %v %v", err, raw.Status)
 	}
@@ -215,7 +215,7 @@ func TestAPI(t *testing.T) {
 	if len(removed) != 1 {
 		t.Fatalf("a node client's deletes removed something: %v", removed)
 	}
-	for _, call := range [][2]string{{"POST", "/v1/signer"}, {"GET", "/v1/devices"}, {"POST", "/v1/seal"}, {"POST", "/v1/devices/dev/open"}} {
+	for _, call := range [][2]string{{"POST", "/v1/signer"}, {"GET", "/v1/machines"}, {"POST", "/v1/seal"}, {"POST", "/v1/machines/dev/open"}} {
 		resp = Response{}
 		if err := nodeClient.Do(call[0], call[1], nil, &resp); err != nil || resp.Error != "not an admin" {
 			t.Errorf("a node client's %s %s: %v %+v", call[0], call[1], err, resp)
@@ -225,10 +225,10 @@ func TestAPI(t *testing.T) {
 	dev, _ := client.NewClient(ts.URL, devCert, devKey, caPath)
 	resp = Response{}
 	if err := dev.Do("POST", "/v1/signer", nil, &resp); err != nil || resp.Error != "not an admin" {
-		t.Errorf("a device certificate: %v %+v", err, resp)
+		t.Errorf("a machine certificate: %v %+v", err, resp)
 	}
 	if _, err := dev.Nodes(""); err == nil || err.Error() != "neither an admin nor a node client" {
-		t.Errorf("a device certificate lists nodes: %v", err)
+		t.Errorf("a machine certificate lists nodes: %v", err)
 	}
 	// A job that panics answers for it and lets the next one run
 	server.NewJobs = func(*settings.Settings, func(string, ...any)) *jobs.Jobs { panic("no jobs") }
@@ -243,11 +243,11 @@ func TestAPI(t *testing.T) {
 	}
 
 	stranger, _ := client.NewClient(ts.URL, strangerCert, strangerKey, caPath)
-	if err := stranger.Do("GET", "/v1/devices", nil, &devices); err == nil {
+	if err := stranger.Do("GET", "/v1/machines", nil, &machines); err == nil {
 		t.Error("a certificate from another CA gets through")
 	}
 	anonymous, _ := client.NewClient(ts.URL, "", "", caPath)
-	if err := anonymous.Do("GET", "/healthz", nil, &devices); err == nil {
+	if err := anonymous.Do("GET", "/healthz", nil, &machines); err == nil {
 		t.Error("no client certificate gets through")
 	}
 }

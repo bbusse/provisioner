@@ -8,7 +8,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/bbusse/provisioner/internal/devicefile"
+	"github.com/bbusse/provisioner/internal/machinefile"
 	"github.com/bbusse/provisioner/internal/store"
 )
 
@@ -33,7 +33,7 @@ var (
 
 func (j *Jobs) Config(o ConfigOptions) error {
 	name := o.Name
-	if err := checkDevice(name); err != nil {
+	if err := checkMachine(name); err != nil {
 		return err
 	}
 	signer, err := j.Store.Signer()
@@ -42,7 +42,7 @@ func (j *Jobs) Config(o ConfigOptions) error {
 	}
 	plainPath := j.Store.PlainPath(name)
 	if _, err := os.Stat(plainPath); err == nil {
-		return fmt.Errorf("%s exists, edit it and run device %s", plainPath, name)
+		return fmt.Errorf("%s exists, edit it and run machine %s", plainPath, name)
 	}
 	if o.User != "" && !reUser.MatchString(o.User) {
 		return fmt.Errorf("not a user name: %s", o.User)
@@ -78,11 +78,11 @@ func (j *Jobs) Config(o ConfigOptions) error {
 	if err != nil {
 		return err
 	}
-	if err := devicefile.CheckNTP(j.S.NTP); err != nil {
+	if err := machinefile.CheckNTP(j.S.NTP); err != nil {
 		return fmt.Errorf("PROVISIONER_NTP_SERVERS: %v", err)
 	}
 
-	if err := j.deviceCert(name); err != nil {
+	if err := j.machineCert(name); err != nil {
 		return err
 	}
 
@@ -134,11 +134,11 @@ func (j *Jobs) Config(o ConfigOptions) error {
 	if err != nil {
 		return err
 	}
-	j.deviceDone(name)
+	j.machineDone(name)
 	return nil
 }
 
-// rootHash is root's password hash for every new device, from a local file
+// rootHash is root's password hash for every new machine, from a local file
 // next to the certificates, none without it
 func (j *Jobs) rootHash() (string, error) {
 	data, err := os.ReadFile(j.S.RootHash)
@@ -149,7 +149,7 @@ func (j *Jobs) rootHash() (string, error) {
 		return "", err
 	}
 	hash := strings.TrimSpace(string(data))
-	if _, err := devicefile.Parse([]byte("[users.root]\npassword_hash = " + tomlString(hash))); err != nil {
+	if _, err := machinefile.Parse([]byte("[users.root]\npassword_hash = " + tomlString(hash))); err != nil {
 		return "", fmt.Errorf("%s: %v", j.S.RootHash, err)
 	}
 	return hash, nil

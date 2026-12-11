@@ -26,7 +26,7 @@ import (
 
 	"github.com/bbusse/provisioner/internal/apply"
 	"github.com/bbusse/provisioner/internal/cms"
-	"github.com/bbusse/provisioner/internal/devicefile"
+	"github.com/bbusse/provisioner/internal/machinefile"
 )
 
 type Fetcher struct {
@@ -282,7 +282,7 @@ func (f *Fetcher) get(c *http.Client, server string) ([]byte, error) {
 }
 
 // wait asks the server to update its files now and asks again for the
-// device's for PROVISION_FILE_WAIT seconds, as the file of a device that was
+// machine's for PROVISION_FILE_WAIT seconds, as the file of a machine that was
 // made just now only reaches the server with such an update
 func (f *Fetcher) wait(c *http.Client, server string) ([]byte, error) {
 	limit, err := strconv.Atoi(f.Getenv("PROVISION_FILE_WAIT"))
@@ -302,7 +302,7 @@ func (f *Fetcher) wait(c *http.Client, server string) ([]byte, error) {
 		f.say("%s does not fetch on request: %s", server, resp.Status)
 		return nil, nil
 	}
-	f.say("%s has nothing for this device yet, asked it to fetch now, asking again for %ds", server, limit)
+	f.say("%s has nothing for this machine yet, asked it to fetch now, asking again for %ds", server, limit)
 	var body []byte
 	for waited := 0; waited < limit; waited += 15 {
 		f.Sleep(15 * time.Second)
@@ -333,7 +333,7 @@ func (f *Fetcher) open(body []byte, server string, t trust) ([]byte, bool) {
 		}
 	}
 	if err != nil {
-		f.warn("the provisioning file from %s does not decrypt with this device's key", server)
+		f.warn("the provisioning file from %s does not decrypt with this machine's key", server)
 		return nil, false
 	}
 	if len(t.ca) == 0 {
@@ -425,14 +425,14 @@ func (f *Fetcher) Run(user string) int {
 		return 1
 	}
 	if len(body) == 0 {
-		f.say("%s has nothing for this device", server)
+		f.say("%s has nothing for this machine", server)
 		return 0
 	}
 	content, ok := f.open(body, server, t)
 	if !ok {
 		return 1
 	}
-	cfg, err := devicefile.Parse(content)
+	cfg, err := machinefile.Parse(content)
 	if err != nil {
 		fmt.Fprintf(f.Stderr, "provision: invalid provisioning file: %v\n", err)
 		return 1

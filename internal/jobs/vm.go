@@ -20,7 +20,7 @@ import (
 	"github.com/bbusse/provisioner/internal/store"
 )
 
-// Hypervisor is where vm defines and starts a device's VM
+// Hypervisor is where vm defines and starts a machine's VM
 type Hypervisor interface {
 	Exists(domain, volume string) (bool, error)
 	Volume(name string) (bool, error)
@@ -40,7 +40,7 @@ type Hypervisor interface {
 	String() string
 }
 
-// Images is where vm gets a device's disk image
+// Images is where vm gets a machine's disk image
 type Images interface {
 	Latest(name string) (*artifact.Artifact, error)
 	Fetch(a *artifact.Artifact, dir string) (string, error)
@@ -78,7 +78,7 @@ func (j *Jobs) VM(name, image string) error {
 // vm makes name's VM on the libvirtd at addr from the template
 // libvirt/FROM.xml, a node's carries meta
 func (j *Jobs) vm(name, image, from, addr string, meta map[string]string) error {
-	if err := checkDevice(name); err != nil {
+	if err := checkMachine(name); err != nil {
 		return err
 	}
 	if image == "" {
@@ -92,7 +92,7 @@ func (j *Jobs) vm(name, image, from, addr string, meta map[string]string) error 
 	} {
 		data, err := os.ReadFile(src)
 		if err != nil {
-			return fmt.Errorf("%s has no certificate, run device or config first: %w", name, err)
+			return fmt.Errorf("%s has no certificate, run machine or config first: %w", name, err)
 		}
 		files[dest] = data
 	}

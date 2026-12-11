@@ -41,7 +41,7 @@ const fetchNowEvery = 2 * time.Minute
 
 var validCN = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9._-]*$`)
 
-var deviceFiles = []struct{ ext, contentType string }{
+var machineFiles = []struct{ ext, contentType string }{
 	{".cms", "application/cms"},
 	{".toml", "application/toml"},
 }
@@ -310,7 +310,7 @@ func handler(dir string, now *fetchNow) http.Handler {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
-		for _, f := range deviceFiles {
+		for _, f := range machineFiles {
 			name := filepath.Join(dir, cn+f.ext)
 			ok, err := serveFile(w, name, f.contentType)
 			if err != nil {

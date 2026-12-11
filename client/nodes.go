@@ -78,7 +78,7 @@ func (c *Client) CreateNode(name string, req NodeRequest) error {
 	return c.call("POST", "/v1/nodes/"+url.PathEscape(name), req, nil)
 }
 
-// DeleteNode removes the node name, its VM, device file and certificate, and
+// DeleteNode removes the node name, its VM, machine file and certificate, and
 // answers ErrNotFound once nothing of it is left. A node the caller does not
 // own is refused
 func (c *Client) DeleteNode(name string) error {

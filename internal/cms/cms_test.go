@@ -159,7 +159,7 @@ func TestOpenRefuses(t *testing.T) {
 	}
 
 	if _, _, err := Open(sealed, dev2.cert, dev2.key, pool(ca.cert), time.Now()); !errors.Is(err, errNoMatchingRecipient) {
-		t.Errorf("another device: %v", err)
+		t.Errorf("another machine: %v", err)
 	}
 	if _, _, err := Open(sealed, dev.cert, dev.key, pool(other.cert), time.Now()); err == nil {
 		t.Error("a signer from another CA is taken")

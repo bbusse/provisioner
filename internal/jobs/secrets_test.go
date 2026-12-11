@@ -7,15 +7,15 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/bbusse/provisioner/internal/devicefile"
+	"github.com/bbusse/provisioner/internal/machinefile"
 )
 
 func TestSecretGoesToTheMasters(t *testing.T) {
 	e := setup(t)
 	e.signer()
 	e.must(e.j.Cluster(ClusterOptions{Name: "example"}))
-	e.device("m1")
-	e.device("c1")
+	e.machine("m1")
+	e.machine("c1")
 	e.must(e.j.K8s("m1", "example", "master"))
 	e.must(e.j.K8s("c1", "example", "client"))
 
@@ -35,15 +35,15 @@ func TestSecretGoesToTheMasters(t *testing.T) {
 	if info, err := os.Stat(filepath.Join(dir, "auth", "dex", "config.yaml")); err != nil || info.Mode().Perm() != 0o600 {
 		t.Errorf("config.yaml %v %v", info, err)
 	}
-	parse := func(text string) *devicefile.Config {
+	parse := func(text string) *machinefile.Config {
 		t.Helper()
-		cfg, err := devicefile.Parse([]byte(text))
+		cfg, err := machinefile.Parse([]byte(text))
 		e.must(err)
 		return cfg
 	}
 	m1 := parse(e.opens("m1", "m1"))
-	if s := m1.K8s.Secrets; len(s) != 2 || s[0].Name != "dex" || s[0].Data[0] != (devicefile.SecretKey{Name: "ca.crt", Value: cert}) ||
-		s[0].Data[1] != (devicefile.SecretKey{Name: "config.yaml", Value: yaml}) || s[1].Data[0].Value != "0123abcd\n" {
+	if s := m1.K8s.Secrets; len(s) != 2 || s[0].Name != "dex" || s[0].Data[0] != (machinefile.SecretKey{Name: "ca.crt", Value: cert}) ||
+		s[0].Data[1] != (machinefile.SecretKey{Name: "config.yaml", Value: yaml}) || s[1].Data[0].Value != "0123abcd\n" {
 		t.Errorf("m1 secrets %+v", s)
 	}
 	if c1, _ := os.ReadFile(e.j.Store.PlainPath("c1")); strings.Contains(string(c1), "k8s.secrets") {
@@ -73,7 +73,7 @@ func TestSecretGoesToTheMasters(t *testing.T) {
 		t.Errorf("m1 has %d Secret tables:\n%s", n, text)
 	}
 
-	e.device("m2")
+	e.machine("m2")
 	e.must(e.j.K8s("m2", "example", "master"))
 	if s := parse(e.opens("m2", "m2")).K8s.Secrets; len(s) != 1 || s[0].Data[0].Value != yaml {
 		t.Errorf("a later master got %+v", s)

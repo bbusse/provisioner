@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"github.com/bbusse/provisioner/client"
-	"github.com/bbusse/provisioner/internal/devicefile"
+	"github.com/bbusse/provisioner/internal/machinefile"
 	"github.com/bbusse/provisioner/internal/settings"
 	"github.com/bbusse/provisioner/internal/store"
 )
@@ -40,12 +40,12 @@ func TestNode(t *testing.T) {
 	text := e.opens("node-0", "node-0")
 	for _, want := range []string{`cluster = "example"`, "k8s-client", `provider_id = "provisioner://host-a/node-0"`, `taints = ["example.org/unregistered:NoExecute"]`} {
 		if !strings.Contains(text, want) {
-			t.Errorf("no %s in the device file of node-0: %s", want, text)
+			t.Errorf("no %s in the machine file of node-0: %s", want, text)
 		}
 	}
-	cfg, err := devicefile.Parse([]byte(text))
+	cfg, err := machinefile.Parse([]byte(text))
 	if err != nil || !slices.Contains(cfg.K8s.Conf, "K8S_PROVIDER_ID=provisioner://host-a/node-0") || !slices.Contains(cfg.K8s.Conf, "K8S_TAINTS=example.org/unregistered:NoExecute") {
-		t.Errorf("the device file of node-0 does not apply: %v", err)
+		t.Errorf("the machine file of node-0 does not apply: %v", err)
 	}
 	if h.volumes["node-0.raw"] == "" || h.started != "node-0" {
 		t.Errorf("volumes %v, started %q", h.volumes, h.started)
@@ -110,10 +110,10 @@ func TestNodeChecks(t *testing.T) {
 	}
 }
 
-func TestNodeLeavesDevicesAlone(t *testing.T) {
+func TestNodeLeavesMachinesAlone(t *testing.T) {
 	e, h, _ := nodeSetup(t)
-	e.device("dev-0")
-	if err := e.j.NodeCreate("dev-0", nodeRequest); err == nil || !strings.Contains(err.Error(), "is a device already") {
+	e.machine("dev-0")
+	if err := e.j.NodeCreate("dev-0", nodeRequest); err == nil || !strings.Contains(err.Error(), "is a machine already") {
 		t.Errorf("made a node over dev-0: %v", err)
 	}
 	if err := e.j.NodeDelete("dev-0", ""); !errors.Is(err, ErrNotFound) {
@@ -124,7 +124,7 @@ func TestNodeLeavesDevicesAlone(t *testing.T) {
 		t.Errorf("deleted vm-0: %v", err)
 	}
 	if h.volumes["vm-0.raw"] == "" || !store.Exists(e.j.Store.CertPath("vm-0")) || !store.Exists(e.j.Store.CertPath("dev-0")) {
-		t.Error("a device lost its VM or certificate")
+		t.Error("a machine lost its VM or certificate")
 	}
 	if nodes, err := e.j.Nodes(""); err != nil || len(nodes) != 0 {
 		t.Errorf("vm-0 is listed as a node: %v %v", nodes, err)
@@ -142,7 +142,7 @@ func TestNodeTakesUpAFailedTry(t *testing.T) {
 	h.failStage = ""
 	e.must(e.j.NodeCreate("node-0", nodeRequest))
 	if again, _ := os.ReadFile(e.j.Store.SealedPath("node-0")); string(again) != string(sealed) {
-		t.Error("the second try sealed a new device file")
+		t.Error("the second try sealed a new machine file")
 	}
 
 	h.failStage = "define"
@@ -151,7 +151,7 @@ func TestNodeTakesUpAFailedTry(t *testing.T) {
 	}
 	e.must(e.j.NodeDelete("node-1", ""))
 	if _, err := os.Stat(e.j.Store.SealedPath("node-1")); err == nil {
-		t.Error("the delete left the device file of a node without a VM")
+		t.Error("the delete left the machine file of a node without a VM")
 	}
 }
 
@@ -228,6 +228,6 @@ func TestNodeOwner(t *testing.T) {
 		t.Error("removed a VM that carries no node's metadata")
 	}
 	if store.Exists(e.j.Store.SealedPath("node-2")) {
-		t.Error("left the device file of node-2")
+		t.Error("left the machine file of node-2")
 	}
 }

@@ -11,27 +11,27 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bbusse/provisioner/internal/devicefile"
+	"github.com/bbusse/provisioner/internal/machinefile"
 )
 
-// Export writes DEVICE's k8s.conf and, for a master, k8s-pki/, k8s-flux/
+// Export writes MACHINE's k8s.conf and, for a master, k8s-pki/, k8s-flux/
 // and k8s-secrets/ as a gzipped tar of /etc/provision, as fetch installs them. It is for nodes that do
 // not fetch, like a FreeBSD master, and never runs through the API
-func (j *Jobs) Export(device string, w io.Writer) error {
-	if err := checkDevice(device); err != nil {
+func (j *Jobs) Export(machine string, w io.Writer) error {
+	if err := checkMachine(machine); err != nil {
 		return err
 	}
-	path := j.Store.PlainPath(device)
+	path := j.Store.PlainPath(machine)
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return fmt.Errorf("no %s, run open %s", path, device)
+		return fmt.Errorf("no %s, run open %s", path, machine)
 	}
-	c, err := devicefile.Parse(data)
+	c, err := machinefile.Parse(data)
 	if err != nil {
 		return fmt.Errorf("%s: %w", path, err)
 	}
 	if c.K8s == nil {
-		return fmt.Errorf("%s is no node of a cluster, run k8s %s CLUSTER ROLE", device, device)
+		return fmt.Errorf("%s is no node of a cluster, run k8s %s CLUSTER ROLE", machine, machine)
 	}
 	gz := gzip.NewWriter(w)
 	tw := tar.NewWriter(gz)
@@ -102,9 +102,9 @@ func (j *Jobs) Export(device string, w io.Writer) error {
 
 // Deploy installs what Export writes on HOST over ssh, as root there, and
 // replaces the k8s-pki/, k8s-flux/ and k8s-secrets/ a master had before
-func (j *Jobs) Deploy(device, host string) error {
+func (j *Jobs) Deploy(machine, host string) error {
 	var buf bytes.Buffer
-	if err := j.Export(device, &buf); err != nil {
+	if err := j.Export(machine, &buf); err != nil {
 		return err
 	}
 	cmd := exec.Command("ssh", host, "rm -rf /etc/provision/k8s-pki /etc/provision/k8s-flux /etc/provision/k8s-secrets && mkdir -p /etc/provision && tar -xpzf - -C /etc/provision")
@@ -114,6 +114,6 @@ func (j *Jobs) Deploy(device, host string) error {
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("ssh %s: %w", host, err)
 	}
-	j.Log("deployed the k8s configuration of %s to %s", device, host)
+	j.Log("deployed the k8s configuration of %s to %s", machine, host)
 	return nil
 }

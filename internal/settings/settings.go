@@ -26,7 +26,7 @@ type Settings struct {
 	RootHash     string
 	NTP          []string
 	PlainDir     string
-	DevicesDir   string
+	MachinesDir  string
 	Push         bool
 	Listen       string
 	TLSCert      string
@@ -231,7 +231,7 @@ func Load() (*Settings, error) {
 		RootHash:     env.Get("ROOT_PASSWORD_HASH_FILE", filepath.Join(certs, "root.hash")),
 		NTP:          env.List("PROVISIONER_NTP_SERVERS"),
 		PlainDir:     env.Get("CFG_PROVISION_PLAIN", filepath.Join(data, "plain")),
-		DevicesDir:   env.Get("CFG_PROVISION_DEVICES", filepath.Join(data, "devices")),
+		MachinesDir:  env.Get("CFG_PROVISION_MACHINES", filepath.Join(data, "machines")),
 		Push:         push,
 		Listen:       env.Get("PROVISIONER_LISTEN", ":8444"),
 		TLSCert:      env.Get("PROVISIONER_TLS_CERT", ""),

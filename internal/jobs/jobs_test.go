@@ -15,7 +15,7 @@ import (
 	"github.com/bbusse/provisioner/internal/ca"
 	"github.com/bbusse/provisioner/internal/ca/catest"
 	"github.com/bbusse/provisioner/internal/cms"
-	"github.com/bbusse/provisioner/internal/devicefile"
+	"github.com/bbusse/provisioner/internal/machinefile"
 	"github.com/bbusse/provisioner/internal/pki"
 	"github.com/bbusse/provisioner/internal/settings"
 	"github.com/bbusse/provisioner/internal/store"
@@ -43,7 +43,7 @@ func setup(t *testing.T) *env {
 		K8sCADays:   3650,
 		CertsDir:    filepath.Join(dir, "certs"),
 		PlainDir:    filepath.Join(dir, "plain"),
-		DevicesDir:  filepath.Join(dir, "devices"),
+		MachinesDir: filepath.Join(dir, "machines"),
 	}
 	e := &env{t: t, dir: dir, fake: fake}
 	e.j = New(s, func(format string, args ...any) { e.log = append(e.log, fmt.Sprintf(format, args...)) })
@@ -96,13 +96,13 @@ func (e *env) signer() {
 	e.must(e.j.Signer())
 }
 
-func (e *env) device(name string) {
+func (e *env) machine(name string) {
 	e.t.Helper()
-	e.must(e.j.deviceCert(name))
+	e.must(e.j.machineCert(name))
 	e.must(store.WriteFile(e.j.Store.PlainPath(name), []byte(fmt.Sprintf("[system]\nhostname = \"%s\"\n", name)), 0o600))
 }
 
-func TestSignerServerAndDevice(t *testing.T) {
+func TestSignerServerAndMachine(t *testing.T) {
 	e := setup(t)
 	e.signer()
 	if err := e.j.Signer(); err == nil {
@@ -124,7 +124,7 @@ func TestSignerServerAndDevice(t *testing.T) {
 		t.Error("a bad SAN")
 	}
 
-	e.must(e.j.Device("dev"))
+	e.must(e.j.Machine("dev"))
 	cfg := e.plain("dev")
 	system := cfg["system"].(map[string]any)
 	wg := cfg["wg"].(map[string]any)
@@ -148,23 +148,23 @@ func TestSignerServerAndDevice(t *testing.T) {
 	}
 
 	e.log = nil
-	e.must(e.j.Device("dev"))
+	e.must(e.j.Machine("dev"))
 	if !e.logged("has a client certificate, keeping it") || !e.logged(`has a \[wg\] section, keeping it`) || !e.logged("sealed already") {
 		t.Error(e.log)
 	}
 	if len(e.fake.Peers) != 1 {
 		t.Error("a second peer")
 	}
-	if err := e.j.Device(store.SignerName); err == nil {
-		t.Error("the signer as a device")
+	if err := e.j.Machine(store.SignerName); err == nil {
+		t.Error("the signer as a machine")
 	}
 }
 
-func TestDeviceRefusesASecondPeerOfTheSameName(t *testing.T) {
+func TestMachineRefusesASecondPeerOfTheSameName(t *testing.T) {
 	e := setup(t)
 	e.signer()
 	e.fake.Peers = append(e.fake.Peers, catest.Peer{Instance: "example", Name: "dev"})
-	if err := e.j.Device("dev"); err == nil || !strings.Contains(err.Error(), "already has a peer named dev") {
+	if err := e.j.Machine("dev"); err == nil || !strings.Contains(err.Error(), "already has a peer named dev") {
 		t.Errorf("%v", err)
 	}
 }
@@ -240,11 +240,11 @@ func TestIPv6ClusterBehindAProxy(t *testing.T) {
 	e.must(e.j.Cluster(ClusterOptions{Name: "example"}))
 	e.must(e.j.Cluster(ClusterOptions{Name: "v6", PodCIDR: "fd00:0:0:100::/56", ServiceCIDR: "fd00:0:0:2::/112",
 		Proxy: "http://proxy.example.org:3128", NoProxy: []string{"fd00:0:0:1::/64", ".example.org"}}))
-	e.device("c1")
-	e.device("c2")
+	e.machine("c1")
+	e.machine("c2")
 	e.must(e.j.K8s("c1", "v6", "client"))
 	e.must(e.j.K8s("c2", "example", "client"))
-	c1, err := devicefile.Parse([]byte(e.opens("c1", "c1")))
+	c1, err := machinefile.Parse([]byte(e.opens("c1", "c1")))
 	e.must(err)
 	conf := strings.Join(c1.K8s.Conf, "\n") + "\n"
 	for _, want := range []string{"K8S_POD_CIDR=fd00:0:0:100::/56", "K8S_SERVICE_CIDR=fd00:0:0:2::/112",
@@ -253,7 +253,7 @@ func TestIPv6ClusterBehindAProxy(t *testing.T) {
 			t.Errorf("no %s in\n%s", want, conf)
 		}
 	}
-	c2, err := devicefile.Parse([]byte(e.opens("c2", "c2")))
+	c2, err := machinefile.Parse([]byte(e.opens("c2", "c2")))
 	e.must(err)
 	conf = strings.Join(c2.K8s.Conf, "\n")
 	if !strings.Contains(conf, "K8S_POD_CIDR=10.244.0.0/16\nK8S_SERVICE_CIDR=10.96.0.0/12\n") || strings.Contains(conf, "PROXY") {
@@ -273,7 +273,7 @@ func TestMastersAndClients(t *testing.T) {
 	e.must(e.j.Cluster(ClusterOptions{Name: "example"}))
 	e.must(e.j.Cluster(ClusterOptions{Name: "other"}))
 	for _, name := range []string{"m1", "m2", "c1", "o1"} {
-		e.device(name)
+		e.machine(name)
 	}
 	e.must(e.j.K8s("m1", "example", "master"))
 	e.must(e.j.K8s("c1", "example", "client"))
@@ -349,7 +349,7 @@ func TestConfig(t *testing.T) {
 		t.Errorf("%q", got)
 	}
 
-	if err := e.j.Config(ConfigOptions{Name: "dev", NoWG: true}); err == nil || !strings.Contains(err.Error(), "run device dev") {
+	if err := e.j.Config(ConfigOptions{Name: "dev", NoWG: true}); err == nil || !strings.Contains(err.Error(), "run machine dev") {
 		t.Errorf("%v", err)
 	}
 	requests := len(e.fake.Requests)
@@ -381,7 +381,7 @@ func TestConfig(t *testing.T) {
 		t.Errorf("a password, not a hash: %v", err)
 	}
 	if _, err := os.Stat(e.j.Store.PlainPath("plainpw")); err == nil || len(e.fake.Requests) != requests {
-		t.Error("a bad hash file wrote a device or reached the CA")
+		t.Error("a bad hash file wrote a machine or reached the CA")
 	}
 
 	e.j.S.RootHash = ""
@@ -396,7 +396,7 @@ func TestConfig(t *testing.T) {
 		t.Errorf("not a host: %v", err)
 	}
 	if _, err := os.Stat(e.j.Store.PlainPath("untimed")); err == nil || len(e.fake.Requests) != requests {
-		t.Error("a bad time server wrote a device or reached the CA")
+		t.Error("a bad time server wrote a machine or reached the CA")
 	}
 }
 

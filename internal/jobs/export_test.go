@@ -35,8 +35,8 @@ func TestExportLaysOutWhatFetchInstalls(t *testing.T) {
 	e := setup(t)
 	e.signer()
 	e.must(e.j.Cluster(ClusterOptions{Name: "example"}))
-	e.device("m1")
-	e.device("c1")
+	e.machine("m1")
+	e.machine("c1")
 	e.must(e.j.K8s("m1", "example", "master"))
 	e.must(e.j.K8s("c1", "example", "client"))
 
@@ -61,8 +61,8 @@ func TestExportLaysOutWhatFetchInstalls(t *testing.T) {
 	if files := untar(t, c.Bytes()); len(files) != 1 || files["k8s.conf"] == nil {
 		t.Errorf("client export %v", files)
 	}
-	if err := e.j.Export("nodevice", io.Discard); err == nil {
-		t.Error("exported a device without a plain file")
+	if err := e.j.Export("nomachine", io.Discard); err == nil {
+		t.Error("exported a machine without a plain file")
 	}
 }
 
@@ -70,7 +70,7 @@ func TestDeployPipesTheExportToSSH(t *testing.T) {
 	e := setup(t)
 	e.signer()
 	e.must(e.j.Cluster(ClusterOptions{Name: "example"}))
-	e.device("m1")
+	e.machine("m1")
 	e.must(e.j.K8s("m1", "example", "master"))
 	bin := t.TempDir()
 	got := filepath.Join(bin, "got")

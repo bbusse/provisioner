@@ -40,7 +40,7 @@ func newEnv(t *testing.T) *env {
 	e.write("router/etc/lighttpd/lighttpd.conf", "server.port = 8443\n")
 	e.write("router/etc/init.d/provisioner", "#!/bin/sh /etc/rc.common\nPROG=/usr/sbin/provisioner\n")
 	e.write("router/etc/umdns/provision.json", `{ "provision": { "service": "_provision._tcp.local", "port": 8443 } }`+"\n")
-	e.write("devices/wheel-fm.toml", "[system]\nhostname = \"wheel-fm\"\n")
+	e.write("machines/wheel-fm.toml", "[system]\nhostname = \"wheel-fm\"\n")
 	e.write("certs/should-not-land.key", "secret\n")
 	for _, s := range []string{"lighttpd", "umdns"} {
 		e.rootFile("/etc/init.d/"+s, "#!/bin/sh\n")
@@ -284,7 +284,7 @@ func TestProvisionerIsTheDefaultServer(t *testing.T) {
 		t.Error("umdns")
 	}
 	if m := e.mode("/etc/provision/wheel-fm.toml"); m != 0o640 {
-		t.Errorf("device mode %o", m)
+		t.Errorf("machine mode %o", m)
 	}
 	if !e.chowned("root:www-data /etc/provision/wheel-fm.toml.new") {
 		t.Errorf("chowns %q", e.chowns)
@@ -411,11 +411,11 @@ func TestLighttpdIsNotStartedWithoutTheRepositorysConfig(t *testing.T) {
 	e.wantServices("umdns restart")
 }
 
-func TestAChangedDeviceFileRestartsNothing(t *testing.T) {
+func TestAChangedMachineFileRestartsNothing(t *testing.T) {
 	e := newEnv(t)
 	e.config["repo"] = repo
 	e.run()
-	e.write("devices/wheel-fm.toml", "[system]\nhostname = \"wheel-fm\"\nroles = [\"wg\"]\n")
+	e.write("machines/wheel-fm.toml", "[system]\nhostname = \"wheel-fm\"\nroles = [\"wg\"]\n")
 	e.run()
 	if !strings.Contains(e.read("/etc/provision/wheel-fm.toml"), "roles") {
 		t.Error("not updated")
@@ -423,26 +423,26 @@ func TestAChangedDeviceFileRestartsNothing(t *testing.T) {
 	e.wantServices()
 }
 
-func TestDevicesGoneFromTheRepositoryAreRemoved(t *testing.T) {
+func TestMachinesGoneFromTheRepositoryAreRemoved(t *testing.T) {
 	e := newEnv(t)
 	e.config["repo"] = repo
 	e.run()
 	e.rootFile("/etc/provision/ca.pem", "keep\n")
-	os.Remove(filepath.Join(e.repo, "devices/wheel-fm.toml"))
-	e.write("devices/new-dev.toml", "[system]\n")
+	os.Remove(filepath.Join(e.repo, "machines/wheel-fm.toml"))
+	e.write("machines/new-dev.toml", "[system]\n")
 	e.run()
 	if e.has("/etc/provision/wheel-fm.toml") {
 		t.Error("not removed")
 	}
 	if !e.has("/etc/provision/new-dev.toml") || !e.has("/etc/provision/ca.pem") {
-		t.Error("only device files are pruned")
+		t.Error("only machine files are pruned")
 	}
 }
 
-func TestSealedDeviceFilesAreInstalledAndPruned(t *testing.T) {
+func TestSealedMachineFilesAreInstalledAndPruned(t *testing.T) {
 	e := newEnv(t)
 	e.config["repo"] = repo
-	e.write("devices/sealed-dev.cms", "-----BEGIN CMS-----\nsealed\n-----END CMS-----\n")
+	e.write("machines/sealed-dev.cms", "-----BEGIN CMS-----\nsealed\n-----END CMS-----\n")
 	e.run()
 	if !strings.Contains(e.read("/etc/provision/sealed-dev.cms"), "sealed") {
 		t.Error("not installed")
@@ -453,18 +453,18 @@ func TestSealedDeviceFilesAreInstalledAndPruned(t *testing.T) {
 	if !e.chowned("root:www-data /etc/provision/sealed-dev.cms.new") {
 		t.Errorf("chowns %q", e.chowns)
 	}
-	os.Remove(filepath.Join(e.repo, "devices/sealed-dev.cms"))
+	os.Remove(filepath.Join(e.repo, "machines/sealed-dev.cms"))
 	e.run()
 	if e.has("/etc/provision/sealed-dev.cms") || !e.has("/etc/provision/wheel-fm.toml") {
 		t.Error("prune")
 	}
 }
 
-func TestAFileThatIsNotADeviceNameIsSkipped(t *testing.T) {
+func TestAFileThatIsNotAMachineNameIsSkipped(t *testing.T) {
 	e := newEnv(t)
 	e.config["repo"] = repo
-	e.write("devices/.hidden.toml", "x\n")
-	e.write("devices/bad name.toml", "x\n")
+	e.write("machines/.hidden.toml", "x\n")
+	e.write("machines/bad name.toml", "x\n")
 	e.run()
 	if e.has("/etc/provision/.hidden.toml") || e.has("/etc/provision/bad name.toml") {
 		t.Error("installed")
@@ -479,12 +479,12 @@ func TestAnArchiveWithoutRouterChangesNothing(t *testing.T) {
 	e.config["repo"] = repo
 	e.run()
 	os.RemoveAll(filepath.Join(e.repo, "router"))
-	os.Remove(filepath.Join(e.repo, "devices/wheel-fm.toml"))
+	os.Remove(filepath.Join(e.repo, "machines/wheel-fm.toml"))
 	if rc := e.run(); rc != 0 {
 		t.Errorf("rc %d", rc)
 	}
 	if !e.has("/etc/provision/wheel-fm.toml") {
-		t.Error("devices are not pruned from a broken archive")
+		t.Error("machines are not pruned from a broken archive")
 	}
 	e.wantServices()
 }
@@ -563,7 +563,7 @@ func TestALighttpdConfigThatDoesNotLoadIsNotInstalled(t *testing.T) {
 	e.config["server"] = "lighttpd"
 	e.run()
 	e.write("router/etc/lighttpd/lighttpd.conf", "server.port = 9443\n")
-	e.write("devices/wheel-fm.toml", "[system]\nroles = [\"wg\"]\n")
+	e.write("machines/wheel-fm.toml", "[system]\nroles = [\"wg\"]\n")
 	e.lighttpdFails = true
 	if rc := e.run(); rc != 1 {
 		t.Errorf("rc %d", rc)
@@ -572,7 +572,7 @@ func TestALighttpdConfigThatDoesNotLoadIsNotInstalled(t *testing.T) {
 		t.Error("the working config stays")
 	}
 	if !strings.Contains(e.read("/etc/provision/wheel-fm.toml"), "roles") {
-		t.Error("device files still update")
+		t.Error("machine files still update")
 	}
 	e.wantServices()
 }

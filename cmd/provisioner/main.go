@@ -33,16 +33,16 @@ const usage = `usage: provisioner api
        provisioner fetch-profiles [-requested]
        provisioner signer
        provisioner server NAME [SAN...]
-       provisioner device NAME
+       provisioner machine NAME
        provisioner config NAME [-user USER] [-roles ROLE,...] [-timezone ZONE] [-ssh-key KEY]... [-k8s CLUSTER:master|client] [-no-wg]
        provisioner cluster NAME [-endpoint HOST:PORT] [-method mdns|dns] [-pod-cidr CIDR] [-service-cidr CIDR]
                            [-proxy URL] [-no-proxy HOST,...]
        provisioner flux CLUSTER ssh://USER@HOST[:PORT]/PATH
        provisioner secret CLUSTER NAMESPACE/NAME KEY=FILE...
        provisioner secret CLUSTER NAMESPACE/NAME -rm
-       provisioner k8s DEVICE CLUSTER master|client
-       provisioner k8s export DEVICE
-       provisioner k8s deploy DEVICE HOST
+       provisioner k8s MACHINE CLUSTER master|client
+       provisioner k8s export MACHINE
+       provisioner k8s deploy MACHINE HOST
        provisioner vm NAME -image IMAGE
        provisioner base IMAGE -on HYPERVISOR
        provisioner node NAME -cluster CLUSTER -on HYPERVISOR -template TEMPLATE -image IMAGE [-owner OWNER] [-taint KEY[=VALUE]:EFFECT]...
@@ -50,7 +50,7 @@ const usage = `usage: provisioner api
        provisioner nodes [CLUSTER]
        provisioner seal [NAME...]
        provisioner open NAME
-       provisioner devices
+       provisioner machines
 `
 
 type repeated []string
@@ -85,12 +85,12 @@ func parse(cmd string, args []string) (call, error) {
 		name, sans := args[0], args[1:]
 		return call{"POST", "/v1/servers/" + name, map[string]any{"sans": sans},
 			func(j *jobs.Jobs) error { return j.Server(name, sans) }}, nil
-	case "device":
+	case "machine":
 		if len(args) != 1 {
 			return call{}, bad
 		}
 		name := args[0]
-		return call{"POST", "/v1/devices/" + name, nil, func(j *jobs.Jobs) error { return j.Device(name) }}, nil
+		return call{"POST", "/v1/machines/" + name, nil, func(j *jobs.Jobs) error { return j.Machine(name) }}, nil
 	case "config":
 		if len(args) < 1 {
 			return call{}, bad
@@ -114,7 +114,7 @@ func parse(cmd string, args []string) (call, error) {
 			}
 		}
 		o.SSHKeys = keys
-		return call{"POST", "/v1/devices/" + o.Name + "/config", o, func(j *jobs.Jobs) error { return j.Config(o) }}, nil
+		return call{"POST", "/v1/machines/" + o.Name + "/config", o, func(j *jobs.Jobs) error { return j.Config(o) }}, nil
 	case "cluster":
 		if len(args) < 1 {
 			return call{}, bad
@@ -148,9 +148,9 @@ func parse(cmd string, args []string) (call, error) {
 		if len(args) != 3 {
 			return call{}, bad
 		}
-		device, cluster, role := args[0], args[1], args[2]
-		return call{"POST", "/v1/devices/" + device + "/k8s", map[string]string{"cluster": cluster, "role": role},
-			func(j *jobs.Jobs) error { return j.K8s(device, cluster, role) }}, nil
+		machine, cluster, role := args[0], args[1], args[2]
+		return call{"POST", "/v1/machines/" + machine + "/k8s", map[string]string{"cluster": cluster, "role": role},
+			func(j *jobs.Jobs) error { return j.K8s(machine, cluster, role) }}, nil
 	case "vm":
 		if len(args) < 1 {
 			return call{}, bad
@@ -162,7 +162,7 @@ func parse(cmd string, args []string) (call, error) {
 		if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 || image == "" {
 			return call{}, bad
 		}
-		return call{"POST", "/v1/devices/" + name + "/vm", map[string]string{"image": image},
+		return call{"POST", "/v1/machines/" + name + "/vm", map[string]string{"image": image},
 			func(j *jobs.Jobs) error { return j.VM(name, image) }}, nil
 	case "base":
 		if len(args) < 1 {
@@ -211,7 +211,7 @@ func parse(cmd string, args []string) (call, error) {
 			return call{}, bad
 		}
 		name := args[0]
-		return call{"POST", "/v1/devices/" + name + "/open", nil, func(j *jobs.Jobs) error { return j.Open(name) }}, nil
+		return call{"POST", "/v1/machines/" + name + "/open", nil, func(j *jobs.Jobs) error { return j.Open(name) }}, nil
 	}
 	return call{}, bad
 }
@@ -278,14 +278,14 @@ func main() {
 	// Jobs run here on the data in PROVISIONER_DATA, or on the daemon at
 	// PROVISIONER_URL when that is set
 	url := os.Getenv("PROVISIONER_URL")
-	if args[0] == "devices" {
-		var devices []api.Device
+	if args[0] == "machines" {
+		var machines []api.Machine
 		if url == "" {
-			devices = localJobs().Store.List()
-		} else if err := newClient(url).Do("GET", "/v1/devices", nil, &devices); err != nil {
+			machines = localJobs().Store.List()
+		} else if err := newClient(url).Do("GET", "/v1/machines", nil, &machines); err != nil {
 			die("%v", err)
 		}
-		for _, d := range devices {
+		for _, d := range machines {
 			fmt.Printf("%-24s plain=%t sealed=%t cert=%t\n", d.Name, d.Plain, d.Sealed, d.Cert)
 		}
 		return

@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// waitServer answers the device's file only from the given GET on, and takes
+// waitServer answers the machine's file only from the given GET on, and takes
 // requests to fetch now when fetchNow is set
 func waitServer(t *testing.T, from int, fetchNow bool) (*httptest.Server, *int, *int) {
 	t.Helper()

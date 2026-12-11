@@ -26,7 +26,7 @@ type Fetcher struct {
 	Client *http.Client
 }
 
-var deviceName = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9._-]*$`)
+var machineName = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9._-]*$`)
 
 var githubRepo = regexp.MustCompile(`^https://github\.com/([^/]+/[^/]+?)(?:\.git)?/?$`)
 
@@ -86,7 +86,7 @@ func (f *Fetcher) Run() int {
 		ready = exists(f.path("/etc/init.d/lighttpd")) && same(conf, f.path("/etc/lighttpd/lighttpd.conf"))
 	}
 	r.put(filepath.Join(src, "router/etc/umdns/provision.json"), "/etc/umdns/provision.json", 0o644, "root:root")
-	r.devices(src)
+	r.machines(src)
 	r.restart(server, ready)
 
 	if len(r.changed) > 0 {
@@ -248,19 +248,19 @@ func (r *run) put(src, dst string, mode os.FileMode, owner string) {
 	r.changed = append(r.changed, dst)
 }
 
-func (r *run) devices(src string) {
+func (r *run) machines(src string) {
 	os.MkdirAll(r.path("/etc/provision"), 0o755)
 	want := map[string]bool{}
 	for _, ext := range []string{".cms", ".toml"} {
-		files, _ := filepath.Glob(filepath.Join(src, "devices", "*"+ext))
+		files, _ := filepath.Glob(filepath.Join(src, "machines", "*"+ext))
 		sort.Strings(files)
 		for _, file := range files {
 			if !exists(file) {
 				continue
 			}
 			base := filepath.Base(file)
-			if !deviceName.MatchString(strings.TrimSuffix(base, ext)) {
-				r.log("skipping %s, not a device name", base)
+			if !machineName.MatchString(strings.TrimSuffix(base, ext)) {
+				r.log("skipping %s, not a machine name", base)
 				continue
 			}
 			want[base] = true

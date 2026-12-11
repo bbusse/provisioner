@@ -3,10 +3,10 @@ package apply
 import (
 	"runtime"
 
-	"github.com/bbusse/provisioner/internal/devicefile"
+	"github.com/bbusse/provisioner/internal/machinefile"
 )
 
-// FreeBSD takes what a device file holds without systemd behind it: the
+// FreeBSD takes what a machine file holds without systemd behind it: the
 // hostname, the timezone, users with their keys, password and shell, the
 // k8s files and the roles that have an rc.d service. Tests swap it
 var freeBSD = runtime.GOOS == "freebsd"
@@ -15,7 +15,7 @@ var freeBSD = runtime.GOOS == "freebsd"
 var rcRoles = map[string]string{"k8s-master": "bsd8"}
 
 // systemdParts are the parts of c that only a systemd host carries out
-func systemdParts(c *devicefile.Config, imageUser string) []string {
+func systemdParts(c *machinefile.Config, imageUser string) []string {
 	var parts []string
 	add := func(what string, when bool) {
 		if when {

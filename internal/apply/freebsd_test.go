@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/bbusse/provisioner/internal/devicefile"
+	"github.com/bbusse/provisioner/internal/machinefile"
 )
 
 func fakeFreeBSD(t *testing.T, scripts map[string]string) string {
@@ -35,8 +35,8 @@ func TestFreeBSDAppliesWithoutSystemd(t *testing.T) {
 	root := t.TempDir()
 	os.MkdirAll(filepath.Join(root, "usr/share/zoneinfo/Europe"), 0o755)
 	os.WriteFile(filepath.Join(root, "usr/share/zoneinfo/Europe/Berlin"), []byte("TZif"), 0o644)
-	cfg := &devicefile.Config{Hostname: "cp-1", Timezone: "Europe/Berlin", NTP: []string{"192.0.2.123"}, Roles: []string{"k8s-master"},
-		Users: []devicefile.User{{Name: me.Username, PasswordHash: "$6$salt$hash"}}}
+	cfg := &machinefile.Config{Hostname: "cp-1", Timezone: "Europe/Berlin", NTP: []string{"192.0.2.123"}, Roles: []string{"k8s-master"},
+		Users: []machinefile.User{{Name: me.Username, PasswordHash: "$6$salt$hash"}}}
 	a := &Applier{Root: root, Stdout: io.Discard, Stderr: io.Discard}
 	if !a.Apply(cfg, me.Username) {
 		t.Error("apply failed")
@@ -53,11 +53,11 @@ func TestFreeBSDAppliesWithoutSystemd(t *testing.T) {
 
 func TestFreeBSDRefusesWhatNeedsSystemd(t *testing.T) {
 	calls := fakeFreeBSD(t, map[string]string{"sysrc": "", "hostname": ""})
-	for _, cfg := range []*devicefile.Config{
-		{Hostname: "cp-1", SystemUnits: devicefile.Units{Enable: []string{"x.service"}}},
+	for _, cfg := range []*machinefile.Config{
+		{Hostname: "cp-1", SystemUnits: machinefile.Units{Enable: []string{"x.service"}}},
 		{Hostname: "cp-1", WGNetdev: []string{"[NetDev]"}},
 		{Hostname: "cp-1", User: "other"},
-		{Hostname: "cp-1", Users: []devicefile.User{{Name: "zed", Env: []string{"A=1"}}}},
+		{Hostname: "cp-1", Users: []machinefile.User{{Name: "zed", Env: []string{"A=1"}}}},
 	} {
 		a := &Applier{Root: t.TempDir(), Stdout: io.Discard, Stderr: io.Discard}
 		if a.Apply(cfg, "image") {

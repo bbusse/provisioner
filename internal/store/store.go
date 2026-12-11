@@ -24,15 +24,15 @@ var reName = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$`)
 
 func CheckName(name string) error {
 	if !reName.MatchString(name) {
-		return fmt.Errorf("not a host or device name: %s", name)
+		return fmt.Errorf("not a host or machine name: %s", name)
 	}
 	return nil
 }
 
 type Store struct {
-	Certs   string
-	Plain   string
-	Devices string
+	Certs    string
+	Plain    string
+	Machines string
 }
 
 func (s *Store) CertDir(name string) string   { return filepath.Join(s.Certs, name) }
@@ -40,7 +40,7 @@ func (s *Store) CertPath(name string) string  { return filepath.Join(s.Certs, na
 func (s *Store) KeyPath(name string) string   { return filepath.Join(s.Certs, name, name+".key") }
 func (s *Store) PlainPath(name string) string { return filepath.Join(s.Plain, name+".toml") }
 func (s *Store) SealedPath(name string) string {
-	return filepath.Join(s.Devices, name+".cms")
+	return filepath.Join(s.Machines, name+".cms")
 }
 
 func Exists(path string) bool {
@@ -48,18 +48,18 @@ func Exists(path string) bool {
 	return err == nil && info.Size() > 0
 }
 
-// Device is what the data holds for one device
-type Device struct {
+// Machine is what the data holds for one machine
+type Machine struct {
 	Name   string `json:"name"`
 	Plain  bool   `json:"plain"`
 	Sealed bool   `json:"sealed"`
 	Cert   bool   `json:"cert"`
 }
 
-// List is every device with a plain or sealed file, by name
-func (s *Store) List() []Device {
+// List is every machine with a plain or sealed file, by name
+func (s *Store) List() []Machine {
 	names := map[string]bool{}
-	for _, pattern := range []string{filepath.Join(s.Plain, "*.toml"), filepath.Join(s.Devices, "*.cms")} {
+	for _, pattern := range []string{filepath.Join(s.Plain, "*.toml"), filepath.Join(s.Machines, "*.cms")} {
 		matches, _ := filepath.Glob(pattern)
 		for _, m := range matches {
 			name := strings.TrimSuffix(filepath.Base(m), filepath.Ext(m))
@@ -68,11 +68,11 @@ func (s *Store) List() []Device {
 			}
 		}
 	}
-	var out []Device
+	var out []Machine
 	for name := range names {
 		_, plainErr := os.Stat(s.PlainPath(name))
 		_, sealedErr := os.Stat(s.SealedPath(name))
-		out = append(out, Device{Name: name, Plain: plainErr == nil, Sealed: sealedErr == nil, Cert: s.HasCert(name)})
+		out = append(out, Machine{Name: name, Plain: plainErr == nil, Sealed: sealedErr == nil, Cert: s.HasCert(name)})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
@@ -168,11 +168,11 @@ func (s *Store) CheckTOML(path string) error {
 		return err
 	}
 	if _, err := toml.Decode(string(data), &cfg); err != nil {
-		return fmt.Errorf("not a valid device file: %s: %v", path, err)
+		return fmt.Errorf("not a valid machine file: %s: %v", path, err)
 	}
 	if system, ok := cfg["system"].(map[string]any); ok {
 		if host, ok := system["hostname"]; ok && host != name {
-			return fmt.Errorf("not a valid device file: %s: hostname %v is not the file name and CN %s", path, host, name)
+			return fmt.Errorf("not a valid machine file: %s: hostname %v is not the file name and CN %s", path, host, name)
 		}
 	}
 	return nil
@@ -194,7 +194,7 @@ func (s *Store) Seal(name string, signer *Signer, log func(string, ...any)) erro
 		return fmt.Errorf("no %s", plainPath)
 	}
 	if !Exists(s.CertPath(name)) {
-		return fmt.Errorf("no client certificate %s, run device %s", s.CertPath(name), name)
+		return fmt.Errorf("no client certificate %s, run machine %s", s.CertPath(name), name)
 	}
 	if err := s.CheckTOML(plainPath); err != nil {
 		return err
@@ -214,7 +214,7 @@ func (s *Store) Seal(name string, signer *Signer, log func(string, ...any)) erro
 				data, _ := os.ReadFile(sealedPath)
 				if der, err := cms.DecodePEM(data); err == nil {
 					if _, err := cms.Decrypt(der, cert, key); err == nil {
-						log("devices/%s.cms is sealed already", name)
+						log("machines/%s.cms is sealed already", name)
 						return nil
 					}
 				}
@@ -228,15 +228,15 @@ func (s *Store) Seal(name string, signer *Signer, log func(string, ...any)) erro
 	}
 	check, _, err := cms.Open(sealed, signer.Cert, signer.Key, signer.Roots, time.Now())
 	if err != nil || !bytes.Equal(check, plain) {
-		return fmt.Errorf("devices/%s.cms does not open to %s", name, plainPath)
+		return fmt.Errorf("machines/%s.cms does not open to %s", name, plainPath)
 	}
-	if err := os.MkdirAll(s.Devices, 0o755); err != nil {
+	if err := os.MkdirAll(s.Machines, 0o755); err != nil {
 		return err
 	}
 	if err := WriteFile(sealedPath, sealed, 0o644); err != nil {
 		return err
 	}
-	log("sealed devices/%s.cms for %s", name, name)
+	log("sealed machines/%s.cms for %s", name, name)
 	return nil
 }
 
@@ -259,6 +259,6 @@ func (s *Store) Open(name string, signer *Signer, log func(string, ...any)) erro
 	if err := WriteFile(plainPath, content, 0o600); err != nil {
 		return err
 	}
-	log("opened devices/%s.cms to %s", name, plainPath)
+	log("opened machines/%s.cms to %s", name, plainPath)
 	return nil
 }

@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/bbusse/provisioner/internal/ca"
-	"github.com/bbusse/provisioner/internal/devicefile"
+	"github.com/bbusse/provisioner/internal/machinefile"
 	"github.com/bbusse/provisioner/internal/pki"
 	"github.com/bbusse/provisioner/internal/store"
 )
@@ -58,10 +58,10 @@ func (o *ClusterOptions) defaults() error {
 			return fmt.Errorf("not a CIDR: %s", c)
 		}
 	}
-	if err := devicefile.CheckServiceCIDR(o.ServiceCIDR); err != nil {
+	if err := machinefile.CheckServiceCIDR(o.ServiceCIDR); err != nil {
 		return err
 	}
-	return devicefile.CheckProxy(o.Proxy, o.NoProxy)
+	return machinefile.CheckProxy(o.Proxy, o.NoProxy)
 }
 
 func (j *Jobs) selfCA(base, cn string) error {
@@ -250,12 +250,12 @@ var k8sPKI = [][2]string{
 	{"sa_key", "sa.key"}, {"sa_pub", "sa.pub"},
 }
 
-func (j *Jobs) hasMaster(device, cluster string, signer *store.Signer) (bool, error) {
+func (j *Jobs) hasMaster(machine, cluster string, signer *store.Signer) (bool, error) {
 	plains, _ := filepath.Glob(filepath.Join(j.Store.Plain, "*.toml"))
-	sealed, _ := filepath.Glob(filepath.Join(j.Store.Devices, "*.cms"))
+	sealed, _ := filepath.Glob(filepath.Join(j.Store.Machines, "*.cms"))
 	for _, f := range append(plains, sealed...) {
 		other := strings.TrimSuffix(filepath.Base(f), filepath.Ext(f))
-		if other == device {
+		if other == machine {
 			continue
 		}
 		var text []byte
@@ -277,8 +277,8 @@ func (j *Jobs) hasMaster(device, cluster string, signer *store.Signer) (bool, er
 	return false, nil
 }
 
-func (j *Jobs) K8s(device, cluster, role string) error {
-	if err := checkDevice(device); err != nil {
+func (j *Jobs) K8s(machine, cluster, role string) error {
+	if err := checkMachine(machine); err != nil {
 		return err
 	}
 	if err := store.CheckName(cluster); err != nil {
@@ -291,26 +291,26 @@ func (j *Jobs) K8s(device, cluster, role string) error {
 	if err != nil {
 		return err
 	}
-	if err := j.k8sJoin(device, cluster, role, "", signer); err != nil {
+	if err := j.k8sJoin(machine, cluster, role, "", signer); err != nil {
 		return err
 	}
-	j.Log("commit and push devices/%s.cms, routers pull it", device)
+	j.Log("commit and push machines/%s.cms, routers pull it", machine)
 	return nil
 }
 
-func (j *Jobs) k8sJoin(device, cluster, role, more string, signer *store.Signer) error {
+func (j *Jobs) k8sJoin(machine, cluster, role, more string, signer *store.Signer) error {
 	dir := filepath.Join(j.S.CertsDir, "k8s-"+cluster)
 	section, err := os.ReadFile(filepath.Join(dir, "k8s.toml"))
 	if err != nil || len(section) == 0 {
 		return fmt.Errorf("no cluster %s in %s, run cluster %s", cluster, dir, cluster)
 	}
-	plainPath := j.Store.PlainPath(device)
+	plainPath := j.Store.PlainPath(machine)
 	text, err := os.ReadFile(plainPath)
 	if err != nil {
-		return fmt.Errorf("no %s, run device %s", plainPath, device)
+		return fmt.Errorf("no %s, run machine %s", plainPath, machine)
 	}
-	if !store.Exists(j.Store.CertPath(device)) {
-		return fmt.Errorf("no client certificate for %s, run device %s", device, device)
+	if !store.Exists(j.Store.CertPath(machine)) {
+		return fmt.Errorf("no client certificate for %s, run machine %s", machine, machine)
 	}
 	if hasSection(string(text), reK8sSection) {
 		return fmt.Errorf("%s has a [k8s] section already", plainPath)
@@ -318,7 +318,7 @@ func (j *Jobs) k8sJoin(device, cluster, role, more string, signer *store.Signer)
 
 	bootstrap := false
 	if role == "master" {
-		has, err := j.hasMaster(device, cluster, signer)
+		has, err := j.hasMaster(machine, cluster, signer)
 		if err != nil {
 			return err
 		}
@@ -357,13 +357,13 @@ func (j *Jobs) k8sJoin(device, cluster, role, more string, signer *store.Signer)
 	if err != nil {
 		return fmt.Errorf("could not add %s to %s: %w", cluster, plainPath, err)
 	}
-	if err := j.writeChecked(device, out); err != nil {
+	if err := j.writeChecked(machine, out); err != nil {
 		return fmt.Errorf("could not add %s to %s: %w", cluster, plainPath, err)
 	}
 	suffix := ""
 	if bootstrap {
 		suffix = ", it bootstraps the cluster"
 	}
-	j.Log("%s is a %s of %s%s", device, role, cluster, suffix)
-	return j.Store.Seal(device, signer, j.Log)
+	j.Log("%s is a %s of %s%s", machine, role, cluster, suffix)
+	return j.Store.Seal(machine, signer, j.Log)
 }

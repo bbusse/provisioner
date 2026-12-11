@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/bbusse/provisioner/internal/devicefile"
+	"github.com/bbusse/provisioner/internal/machinefile"
 )
 
 func TestUserPasswordHashGoesToChpasswdOnStdin(t *testing.T) {
@@ -22,7 +22,7 @@ func TestUserPasswordHashGoesToChpasswdOnStdin(t *testing.T) {
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	a := &Applier{Root: t.TempDir(), Stdout: io.Discard, Stderr: io.Discard}
-	a.users([]devicefile.User{{Name: me.Username, PasswordHash: "$y$j9T$salt$hash"}})
+	a.users([]machinefile.User{{Name: me.Username, PasswordHash: "$y$j9T$salt$hash"}})
 	if a.failed {
 		t.Error("apply failed")
 	}
@@ -46,7 +46,7 @@ func TestNetworkdFilesInstallWithWireGuardAndReloadOnce(t *testing.T) {
 	lookupGroup = func(string) (*user.Group, error) { return &user.Group{Gid: "101"}, nil }
 	t.Cleanup(func() { chown, lookupGroup = os.Chown, user.LookupGroup })
 
-	cfg, err := devicefile.Parse([]byte(`
+	cfg, err := machinefile.Parse([]byte(`
 [wg]
 private_key = "priv="
 
@@ -97,7 +97,7 @@ func TestNTPServersGoToTimesyncd(t *testing.T) {
 	t.Cleanup(func() { chown = os.Chown })
 
 	a := &Applier{Root: t.TempDir(), Stdout: io.Discard, Stderr: io.Discard}
-	if !a.Apply(&devicefile.Config{NTP: []string{"2001:db8::123", "time.example.org"}}, "") {
+	if !a.Apply(&machinefile.Config{NTP: []string{"2001:db8::123", "time.example.org"}}, "") {
 		t.Fatal("apply failed")
 	}
 	path := a.path("/etc/systemd/timesyncd.conf.d/provision.conf")
@@ -112,7 +112,7 @@ func TestNTPServersGoToTimesyncd(t *testing.T) {
 	}
 
 	a = &Applier{Root: t.TempDir(), Stdout: io.Discard, Stderr: io.Discard}
-	if !a.Apply(&devicefile.Config{}, "") {
+	if !a.Apply(&machinefile.Config{}, "") {
 		t.Fatal("apply failed")
 	}
 	if _, err := os.Stat(a.path("/etc/systemd/timesyncd.conf.d")); err == nil {

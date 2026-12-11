@@ -23,7 +23,7 @@ import (
 
 type Response = client.Response
 
-type Device = store.Device
+type Machine = store.Machine
 
 type Server struct {
 	Settings *settings.Settings
@@ -45,7 +45,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, "ok\n")
 	})
-	mux.HandleFunc("GET /v1/devices", s.admin(s.devices))
+	mux.HandleFunc("GET /v1/machines", s.admin(s.machines))
 	mux.HandleFunc("POST /v1/signer", s.job(func(j *jobs.Jobs, r *http.Request, _ []byte) error {
 		return j.Signer()
 	}))
@@ -58,10 +58,10 @@ func (s *Server) Handler() http.Handler {
 		}
 		return j.Server(r.PathValue("name"), req.SANs)
 	}))
-	mux.HandleFunc("POST /v1/devices/{name}", s.job(func(j *jobs.Jobs, r *http.Request, _ []byte) error {
-		return j.Device(r.PathValue("name"))
+	mux.HandleFunc("POST /v1/machines/{name}", s.job(func(j *jobs.Jobs, r *http.Request, _ []byte) error {
+		return j.Machine(r.PathValue("name"))
 	}))
-	mux.HandleFunc("POST /v1/devices/{name}/config", s.job(func(j *jobs.Jobs, r *http.Request, body []byte) error {
+	mux.HandleFunc("POST /v1/machines/{name}/config", s.job(func(j *jobs.Jobs, r *http.Request, body []byte) error {
 		var o jobs.ConfigOptions
 		if err := decode(body, &o); err != nil {
 			return err
@@ -69,7 +69,7 @@ func (s *Server) Handler() http.Handler {
 		o.Name = r.PathValue("name")
 		return j.Config(o)
 	}))
-	mux.HandleFunc("POST /v1/devices/{name}/k8s", s.job(func(j *jobs.Jobs, r *http.Request, body []byte) error {
+	mux.HandleFunc("POST /v1/machines/{name}/k8s", s.job(func(j *jobs.Jobs, r *http.Request, body []byte) error {
 		var req struct {
 			Cluster string `json:"cluster"`
 			Role    string `json:"role"`
@@ -79,7 +79,7 @@ func (s *Server) Handler() http.Handler {
 		}
 		return j.K8s(r.PathValue("name"), req.Cluster, req.Role)
 	}))
-	mux.HandleFunc("POST /v1/devices/{name}/vm", s.job(func(j *jobs.Jobs, r *http.Request, body []byte) error {
+	mux.HandleFunc("POST /v1/machines/{name}/vm", s.job(func(j *jobs.Jobs, r *http.Request, body []byte) error {
 		var req struct {
 			Image string `json:"image"`
 		}
@@ -97,7 +97,7 @@ func (s *Server) Handler() http.Handler {
 		}
 		return j.Base(req.Image, r.PathValue("name"))
 	}))
-	mux.HandleFunc("POST /v1/devices/{name}/open", s.job(func(j *jobs.Jobs, r *http.Request, _ []byte) error {
+	mux.HandleFunc("POST /v1/machines/{name}/open", s.job(func(j *jobs.Jobs, r *http.Request, _ []byte) error {
 		return j.Open(r.PathValue("name"))
 	}))
 	mux.HandleFunc("POST /v1/clusters/{name}", s.job(func(j *jobs.Jobs, r *http.Request, body []byte) error {
@@ -270,8 +270,8 @@ func (s *Server) locked(run func(*jobs.Jobs, *http.Request, []byte) error) http.
 	}
 }
 
-func (s *Server) devices(w http.ResponseWriter, r *http.Request) {
-	st := &store.Store{Certs: s.Settings.CertsDir, Plain: s.Settings.PlainDir, Devices: s.Settings.DevicesDir}
+func (s *Server) machines(w http.ResponseWriter, r *http.Request) {
+	st := &store.Store{Certs: s.Settings.CertsDir, Plain: s.Settings.PlainDir, Machines: s.Settings.MachinesDir}
 	reply(w, http.StatusOK, st.List())
 }
 
